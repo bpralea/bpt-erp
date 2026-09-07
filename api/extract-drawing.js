@@ -20,7 +20,10 @@ REGULI DE EXTRAGERE:
    - "raze" → cu prefix R
 2. Pentru fiecare dimensiune, include TOLERANȚA dacă există (H7, h6, ±0.05, +0.025/0, etc)
 3. Identifică TOATE filetele (M5, M6, M8, M10, M12, etc.) și CÂTE găuri sunt din fiecare
-4. Identifică materialul: oțel S235/St37/OL37, C45, aluminiu 6061/7075, inox 304/316, POM, PA6, PEEK, etc.
+4. Identifică materialul și scrie-l EXACT cum apare pe desen, fără traducere sau conversie.
+   Ex: dacă scrie "St 37 K" returnezi "St 37 K", nu "S235". Dacă scrie "1.4301" returnezi "1.4301".
+   Denumirile pot fi în germană, olandeză sau engleză (Werkstoff, Materiaal, Material) și pot fi
+   coduri DIN (1.0038, 1.4404), EN (S235JR, X5CrNi18-10), AISI (4140, 316L) sau uzuale (V2A, MS58).
 5. Identifică cantitatea (Aantal/Stück/Anzahl/Buc/Qty)
 6. Identifică număr desen și denumire piesă
 7. Identifică scala (1:1, 1:2)
@@ -32,7 +35,7 @@ RĂSPUNS: returnezi DOAR JSON valid, fără text suplimentar, fără markdown, f
 {
   "denumire": "STEUN",
   "nrDesen": "RA-001-02",
-  "material": "Oțel S235 / OL37",
+  "material": "St 37 K",
   "cantitate": 2,
   "scara": "1:1",
   "tipPiesa": "cilindric",
