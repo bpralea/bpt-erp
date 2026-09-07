@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useMemo, Fragment } from "react";
 
 // ─── DATE INIȚIALE (folosite doar la primul rulaj) ────────────────────────────
 const CLIENTI_DEF = [
@@ -44,20 +44,42 @@ const TARIFE_DEF = {
   setupStrung:  15,   // € fix prindere strung
 };
 
-const MATERIALE_DEF = [
-  { id: 1, name: "Aluminiu 6061",     pret: 6.5,  um: "€/kg", densitate: 2.70, mrr: 1.0 },
-  { id: 2, name: "Aluminiu 7075",     pret: 11.0, um: "€/kg", densitate: 2.81, mrr: 0.85 },
-  { id: 3, name: "Oțel S235 / OL37",  pret: 1.8,  um: "€/kg", densitate: 7.85, mrr: 0.45 },
-  { id: 4, name: "Oțel C45 / OLC45",  pret: 2.5,  um: "€/kg", densitate: 7.85, mrr: 0.40 },
-  { id: 5, name: "Oțel aliat 42CrMo4",pret: 3.8,  um: "€/kg", densitate: 7.85, mrr: 0.30 },
-  { id: 6, name: "Inox 304",          pret: 5.5,  um: "€/kg", densitate: 8.00, mrr: 0.25 },
-  { id: 7, name: "Inox 316L",         pret: 7.2,  um: "€/kg", densitate: 8.00, mrr: 0.22 },
-  { id: 8, name: "POM (Delrin)",      pret: 8.0,  um: "€/kg", densitate: 1.41, mrr: 1.4 },
-  { id: 9, name: "PA6 (Nylon)",       pret: 6.5,  um: "€/kg", densitate: 1.14, mrr: 1.5 },
-  { id:10, name: "PEEK",              pret: 95.0, um: "€/kg", densitate: 1.32, mrr: 1.2 },
-];
-
+// grupa = pentru filtrare/organizare | vc = viteză așchiere orientativă (m/min, carburi)
 // mrr = factor relativ rată îndepărtare material (1.0 = aluminiu de referință)
+// alias = denumiri alternative (EN/DIN/AISI) pentru potrivire automată din desene
+const MATERIALE_DEF = [
+  // ── ALUMINIU ──
+  { id: 1, name: "Aluminiu 6061",      grupa:"Aluminiu", pret: 6.5,  um: "€/kg", densitate: 2.70, mrr: 1.00, vc: 500, alias:"AlMgSi1, 3.3211, 6082, EN AW-6061" },
+  { id: 2, name: "Aluminiu 7075",      grupa:"Aluminiu", pret: 11.0, um: "€/kg", densitate: 2.81, mrr: 0.85, vc: 450, alias:"AlZnMgCu1.5, 3.4365, EN AW-7075" },
+  { id:11, name: "Aluminiu 5083",      grupa:"Aluminiu", pret: 7.8,  um: "€/kg", densitate: 2.66, mrr: 0.80, vc: 400, alias:"AlMg4.5Mn, 3.3547, EN AW-5083" },
+  { id:12, name: "Aluminiu turnat AlSi", grupa:"Aluminiu", pret: 5.2, um: "€/kg", densitate: 2.65, mrr: 0.90, vc: 350, alias:"AlSi9Cu3, EN-AC-46000, G-AlSi" },
+  // ── OȚEL CARBON / ALIAT ──
+  { id: 3, name: "Oțel S235 / OL37",   grupa:"Oțel",     pret: 1.8,  um: "€/kg", densitate: 7.85, mrr: 0.45, vc: 200, alias:"St37, St 37, 1.0038, S235JR, S235, Fe360" },
+  { id:13, name: "Oțel S355 / OL52",   grupa:"Oțel",     pret: 2.1,  um: "€/kg", densitate: 7.85, mrr: 0.42, vc: 190, alias:"St52, St 52, 1.0570, S355J2, S355" },
+  { id: 4, name: "Oțel C45 / OLC45",   grupa:"Oțel",     pret: 2.5,  um: "€/kg", densitate: 7.85, mrr: 0.40, vc: 180, alias:"1.0503, CK45, C45, AISI 1045" },
+  { id:14, name: "Oțel 16MnCr5",       grupa:"Oțel",     pret: 3.2,  um: "€/kg", densitate: 7.85, mrr: 0.35, vc: 170, alias:"1.7131, 16MnCr5, 18CrMo4, cementare" },
+  { id: 5, name: "Oțel aliat 42CrMo4", grupa:"Oțel",     pret: 3.8,  um: "€/kg", densitate: 7.85, mrr: 0.30, vc: 150, alias:"1.7225, AISI 4140, 42CrMoS4, 42CrMo" },
+  { id:15, name: "Oțel automat 11SMn30",grupa:"Oțel",    pret: 2.4,  um: "€/kg", densitate: 7.85, mrr: 0.60, vc: 250, alias:"1.0715, 11SMn30, 9SMn28, free-cutting, automat" },
+  { id:16, name: "Oțel scule 1.2312",  grupa:"Oțel",     pret: 6.0,  um: "€/kg", densitate: 7.85, mrr: 0.28, vc: 140, alias:"1.2312, 40CrMnMoS8-6, P20, matrite" },
+  { id:17, name: "Oțel scule 1.2379",  grupa:"Oțel",     pret: 9.5,  um: "€/kg", densitate: 7.70, mrr: 0.18, vc:  90, alias:"1.2379, X153CrMoV12, AISI D2" },
+  // ── INOX ──
+  { id: 6, name: "Inox 304",           grupa:"Inox",     pret: 5.5,  um: "€/kg", densitate: 8.00, mrr: 0.25, vc: 140, alias:"1.4301, X5CrNi18-10, AISI 304, V2A, A2" },
+  { id: 7, name: "Inox 316L",          grupa:"Inox",     pret: 7.2,  um: "€/kg", densitate: 8.00, mrr: 0.22, vc: 120, alias:"1.4404, X2CrNiMo17-12-2, AISI 316, 316L, V4A, A4" },
+  { id:18, name: "Inox 303",           grupa:"Inox",     pret: 6.2,  um: "€/kg", densitate: 8.00, mrr: 0.35, vc: 170, alias:"1.4305, X8CrNiS18-9, AISI 303" },
+  { id:19, name: "Inox 1.4021 / 420",  grupa:"Inox",     pret: 5.0,  um: "€/kg", densitate: 7.70, mrr: 0.30, vc: 150, alias:"1.4021, X20Cr13, 1.4034, AISI 420" },
+  // ── ALTE METALE ──
+  { id:20, name: "Alamă CuZn39Pb3",    grupa:"Neferoase",pret: 9.5,  um: "€/kg", densitate: 8.47, mrr: 1.30, vc: 400, alias:"2.0401, CuZn39Pb3, MS58, brass, messing, alama" },
+  { id:21, name: "Bronz CuSn12",       grupa:"Neferoase",pret: 14.0, um: "€/kg", densitate: 8.75, mrr: 0.90, vc: 250, alias:"2.1052, CuSn12, G-CuSn12, bronze, bronz" },
+  { id:22, name: "Cupru Cu-ETP",       grupa:"Neferoase",pret: 11.5, um: "€/kg", densitate: 8.94, mrr: 0.95, vc: 300, alias:"2.0065, Cu-ETP, E-Cu57, copper, kupfer" },
+  { id:23, name: "Titan Grad 5",       grupa:"Neferoase",pret: 48.0, um: "€/kg", densitate: 4.43, mrr: 0.12, vc:  60, alias:"Ti6Al4V, 3.7165, TiAl6V4, Grade 5, Ti gr5" },
+  // ── PLASTICE ──
+  { id: 8, name: "POM (Delrin)",       grupa:"Plastic",  pret: 8.0,  um: "€/kg", densitate: 1.41, mrr: 1.40, vc: 500, alias:"POM, POM-C, acetal, Delrin, Ertacetal" },
+  { id: 9, name: "PA6 (Nylon)",        grupa:"Plastic",  pret: 6.5,  um: "€/kg", densitate: 1.14, mrr: 1.50, vc: 500, alias:"PA6, PA6G, poliamida, Ertalon, nylon" },
+  { id:24, name: "PEHD 1000",          grupa:"Plastic",  pret: 4.5,  um: "€/kg", densitate: 0.95, mrr: 1.60, vc: 500, alias:"PEHD, PE-HD, PE1000, polietilena, UHMW" },
+  { id:25, name: "PTFE (Teflon)",      grupa:"Plastic",  pret: 22.0, um: "€/kg", densitate: 2.16, mrr: 1.30, vc: 300, alias:"PTFE, teflon, fluon" },
+  { id:26, name: "PVC dur",            grupa:"Plastic",  pret: 4.2,  um: "€/kg", densitate: 1.42, mrr: 1.45, vc: 400, alias:"PVC, PVC-U, Trovidur, polivinil" },
+  { id:10, name: "PEEK",               grupa:"Plastic",  pret: 95.0, um: "€/kg", densitate: 1.32, mrr: 1.20, vc: 250, alias:"PEEK, Ketron" },
+];
 
 // ─── CATEGORII PIESE BPT cu coeficienți de estimare ───────────────────────────
 // timpBaza = min/cm³ material îndepărtat (referință Aluminiu MRR=1.0)
@@ -306,6 +328,26 @@ export default function App() {
   const T = THEMES[themeName] || THEMES.dark;
 
   const showToast = (msg, type="ok") => { setToast({ msg, type }); setTimeout(() => setToast(null), 2800); };
+
+  // ─── MIGRARE: completează materialele noi fără a pierde prețurile editate ───
+  // Rulează o singură dată, la pornire. Materialele existente își păstrează
+  // valorile setate de utilizator; li se adaugă doar câmpurile noi (grupa, vc, alias).
+  useEffect(() => {
+    const lipsa = MATERIALE_DEF.filter(d => !materiale.some(m => m.id === d.id));
+    const nevoieCampuri = materiale.some(m => !m.grupa || !m.alias);
+    if (lipsa.length === 0 && !nevoieCampuri) return;
+
+    setMateriale(prev => {
+      const imbogatite = prev.map(m => {
+        const def = MATERIALE_DEF.find(d => d.id === m.id);
+        if (!def) return m;
+        // păstrăm valorile utilizatorului, adăugăm doar metadatele noi
+        return { ...m, grupa: m.grupa ?? def.grupa, vc: m.vc ?? def.vc, alias: m.alias ?? def.alias };
+      });
+      return [...imbogatite, ...MATERIALE_DEF.filter(d => !prev.some(m => m.id === d.id))]
+        .sort((a, b) => a.id - b.id);
+    });
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   const ctx = { clienti, setClienti, produse, setProduse, comenzi, setComenzi, facturi, setFacturi, oferte, setOferte, tarife, setTarife, materiale, setMateriale, categorii, setCategorii, showToast, generatePDF, T, themeName };
   const urgent = comenzi.filter(c => c.prio==="urgent" && c.etapa!=="Facturat").length;
@@ -1342,6 +1384,59 @@ function parseDrawingText(text) {
 // ─── AUTO-CLASIFICARE PIESĂ pe baza datelor extrase ──────────────────────────
 // Returnează: { catId, complexId, dBrut, lBrut, L, l, h, procIndep, nrGauri, filetGauri,
 //              aleazjPrecis, tolerantaStr, matId, qty, numePiesa, confidence: {field: 0-1} }
+// ─── POTRIVIRE MATERIAL după nume sau alias (EN / DIN / AISI / RO) ───────────
+// Ex: "1.4301", "St 37 K", "AISI 4140", "X5CrNi18-10" → materialul corect
+// Returnează { mat, scor } sau null
+function matchMaterial(text, materiale) {
+  if (!text) return null;
+  const t = String(text).toLowerCase().replace(/\s+/g, " ").trim();
+
+  // 1. Potrivire exactă pe nume
+  let mat = materiale.find(m => m.name.toLowerCase() === t);
+  if (mat) return { mat, scor: 0.97 };
+
+  // 2. Numele materialului e conținut în text (sau invers)
+  mat = materiale.find(m => {
+    const n = m.name.toLowerCase();
+    return t.includes(n) || n.includes(t);
+  });
+  if (mat) return { mat, scor: 0.92 };
+
+  // 3. Potrivire pe aliasuri (separate prin virgulă, ca "AISI 4140" să rămână întreg)
+  //    Numerele DIN (1.4301) și codurile (42CrMo4) sunt foarte distinctive.
+  //    Câștigă aliasul cel mai lung care se potrivește — cel mai specific.
+  const tNorm = t.replace(/[\s.\-_]/g, "");
+  let best = null, bestLen = 0;
+  for (const m of materiale) {
+    const aliases = (m.alias || "").toLowerCase().split(",").map(a => a.trim()).filter(Boolean);
+    for (const a of aliases) {
+      const aNorm = a.replace(/[\s.\-_]/g, "");
+      if (aNorm.length < 3) continue;
+      if (tNorm.includes(aNorm) && aNorm.length > bestLen) {
+        best = m; bestLen = aNorm.length;
+      }
+    }
+  }
+  if (best) return { mat: best, scor: 0.88 };
+
+  // 4. Potrivire pe grupă (ultimă instanță — alege primul din grupă)
+  const grupe = [
+    { rx: /alumin|alu\b|almg|alsi|alzn/, g: "Aluminiu" },
+    { rx: /inox|stainless|edelstahl|rostfrei|crni/, g: "Inox" },
+    { rx: /o[țt]el|steel|stahl|staal|acier/, g: "Oțel" },
+    { rx: /alam[ăa]|brass|messing|bronz|cupru|copper|kupfer|titan/, g: "Neferoase" },
+    { rx: /plastic|kunststoff|pom|pa\d|pvc|pe-?hd|ptfe|peek/, g: "Plastic" },
+  ];
+  for (const gr of grupe) {
+    if (gr.rx.test(t)) {
+      const m = materiale.find(x => x.grupa === gr.g);
+      if (m) return { mat: m, scor: 0.55 };
+    }
+  }
+
+  return null;
+}
+
 function autoClassifyPiece(extracted, materiale, categorii, fileName) {
   const conf = {}; // încredere pe fiecare câmp
   const result = {
@@ -1452,14 +1547,19 @@ function autoClassifyPiece(extracted, materiale, categorii, fileName) {
   else { result.procIndep = 25; conf.procIndep = aredata ? 0.55 : 0.20; }
 
   // ─── MATERIAL ────────────────────────────────────────────────────────────
-  if (extracted.material) {
-    const mat = materiale.find(m => m.name === extracted.material);
-    if (mat) { result.matId = mat.id; conf.matId = 0.95; }
-  } else {
-    // Material implicit: oțel (mai des întâlnit decât Al în atelierele CNC)
-    const otel = materiale.find(m => /S235|OL37/.test(m.name));
-    if (otel) result.matId = otel.id;
-    conf.matId = 0.15;
+  // Caută întâi în materialul detectat, apoi în textul brut al desenului
+  {
+    const hit = matchMaterial(extracted.material, materiale)
+             || matchMaterial(extracted.raw, materiale);
+    if (hit) {
+      result.matId = hit.mat.id;
+      conf.matId = extracted.material ? hit.scor : hit.scor * 0.75;
+    } else {
+      // Material implicit: oțel (mai des întâlnit decât Al în atelierele CNC)
+      const otel = materiale.find(m => /S235|OL37/.test(m.name));
+      if (otel) result.matId = otel.id;
+      conf.matId = 0.15;
+    }
   }
 
   // ─── CANTITATE ────────────────────────────────────────────────────────────
@@ -1581,32 +1681,11 @@ function aiDataToClassification(ai, materiale, categorii, fileName) {
     }
   }
 
-  // MATERIAL
+  // MATERIAL — potrivire pe nume + aliasuri (EN/DIN/AISI)
   if (ai.material) {
-    const mat = materiale.find(m =>
-      m.name.toLowerCase().includes(ai.material.toLowerCase()) ||
-      ai.material.toLowerCase().includes(m.name.toLowerCase())
-    );
-    if (mat) {
-      result.matId = mat.id;
-      conf.matId = 0.95;
-    } else {
-      // Încearcă potrivire parțială pe cuvinte cheie
-      const aim = ai.material.toLowerCase();
-      let matched = null;
-      if (/s235|st\s*37|ol\s*37/.test(aim)) matched = materiale.find(m => m.id === 3);
-      else if (/c45|olc\s*45/.test(aim)) matched = materiale.find(m => m.id === 4);
-      else if (/42crmo/.test(aim)) matched = materiale.find(m => m.id === 5);
-      else if (/6061|alumin/.test(aim)) matched = materiale.find(m => m.id === 1);
-      else if (/7075/.test(aim)) matched = materiale.find(m => m.id === 2);
-      else if (/304|1\.4301/.test(aim)) matched = materiale.find(m => m.id === 6);
-      else if (/316|1\.4404/.test(aim)) matched = materiale.find(m => m.id === 7);
-      else if (/pom|delrin/.test(aim)) matched = materiale.find(m => m.id === 8);
-      else if (/pa6|nylon/.test(aim)) matched = materiale.find(m => m.id === 9);
-      else if (/peek/.test(aim)) matched = materiale.find(m => m.id === 10);
-      if (matched) { result.matId = matched.id; conf.matId = 0.85; }
-      else { conf.matId = 0.40; }
-    }
+    const hit = matchMaterial(ai.material, materiale);
+    if (hit) { result.matId = hit.mat.id; conf.matId = hit.scor; }
+    else { conf.matId = 0.40; }
   } else { conf.matId = 0.20; }
 
   // CANTITATE
@@ -2642,8 +2721,27 @@ function ExtRow({ label, val, ok, T }) {
 // ─── SUB: Setări tarife și materiale ──────────────────────────────────────────
 function SubTarife({ tarife, setTarife, materiale, setMateriale, onBack, showToast, T }) {
   const [t, setT] = useState(tarife);
+  const [cautMat, setCautMat] = useState("");
   const updMat = (id, k, v) => setMateriale(p => p.map(m => m.id === id ? { ...m, [k]: ["pret","densitate","mrr"].includes(k) ? Number(v) : v } : m));
   const saveTarife = () => { setTarife(t); showToast("Tarife salvate ✓"); };
+
+  // Filtrare după nume sau alias, apoi grupare pe categorie
+  const grupeMat = useMemo(() => {
+    const q = cautMat.toLowerCase().trim();
+    const filtrate = q
+      ? materiale.filter(m =>
+          m.name.toLowerCase().includes(q) ||
+          (m.alias || "").toLowerCase().includes(q) ||
+          (m.grupa || "").toLowerCase().includes(q))
+      : materiale;
+    const map = new Map();
+    for (const m of filtrate) {
+      const g = m.grupa || "Altele";
+      if (!map.has(g)) map.set(g, []);
+      map.get(g).push(m);
+    }
+    return Array.from(map.entries());
+  }, [materiale, cautMat]);
 
   return (
     <div style={{ display:"flex", flexDirection:"column", gap:18 }}>
@@ -2674,24 +2772,51 @@ function SubTarife({ tarife, setTarife, materiale, setMateriale, onBack, showToa
       </div>
 
       <div className="card" style={{ padding:0, overflow:"hidden" }}>
-        <div style={{ padding:"14px 20px", borderBottom:"1px solid #1a2035", fontSize:11, color:T.textDim, letterSpacing:".5px", fontWeight:600 }}>BAZĂ MATERIALE (preț, densitate, factor MRR)</div>
+        <div style={{ padding:"14px 20px", borderBottom:`1px solid ${T.border}`, display:"flex", alignItems:"center", justifyContent:"space-between", gap:12, flexWrap:"wrap" }}>
+          <span style={{ fontSize:11, color:T.textDim, letterSpacing:".5px", fontWeight:600 }}>
+            BAZĂ MATERIALE ({materiale.length}) — preț, densitate, factor MRR
+          </span>
+          <input
+            className="inp"
+            value={cautMat}
+            onChange={e=>setCautMat(e.target.value)}
+            placeholder="Caută: inox, 1.4301, St37, alama…"
+            style={{ maxWidth:260, padding:"6px 10px", fontSize:12 }}
+          />
+        </div>
         <table style={{ width:"100%", borderCollapse:"collapse", fontSize:12, minWidth:"600px" }}>
-          <thead><tr style={{ borderBottom:"1px solid #1a2035" }}>
+          <thead><tr style={{ borderBottom:`1px solid ${T.border}` }}>
             {["Material","Preț (€/kg)","Densitate (g/cm³)","Factor MRR"].map(h=><th key={h} style={{ padding:"9px 14px", textAlign:"left", fontSize:10, color:T.textFaint, letterSpacing:".6px" }}>{h.toUpperCase()}</th>)}
           </tr></thead>
           <tbody>
-            {materiale.map(m=>(
-              <tr key={m.id} className="tr" style={{ borderBottom:"1px solid #0f1117" }}>
-                <td style={{ padding:"8px 14px", color:T.textMuted }}>{m.name}</td>
-                <td style={{ padding:"4px 14px" }}><input className="inp" type="number" step="0.1" min={0} value={m.pret} onChange={e=>updMat(m.id,"pret",e.target.value)} style={{ maxWidth:100, padding:"5px 8px", fontSize:12 }} /></td>
-                <td style={{ padding:"4px 14px" }}><input className="inp" type="number" step="0.01" min={0} value={m.densitate} onChange={e=>updMat(m.id,"densitate",e.target.value)} style={{ maxWidth:100, padding:"5px 8px", fontSize:12 }} /></td>
-                <td style={{ padding:"4px 14px" }}><input className="inp" type="number" step="0.05" min={0} value={m.mrr} onChange={e=>updMat(m.id,"mrr",e.target.value)} style={{ maxWidth:100, padding:"5px 8px", fontSize:12 }} /></td>
-              </tr>
+            {grupeMat.length === 0 && (
+              <tr><td colSpan={4} style={{ padding:"24px 14px", textAlign:"center", color:T.textFaint, fontSize:12 }}>Niciun material găsit pentru „{cautMat}”</td></tr>
+            )}
+            {grupeMat.map(([grupa, lista]) => (
+              <Fragment key={grupa}>
+                <tr>
+                  <td colSpan={4} style={{ padding:"7px 14px", background:T.bgInput, fontSize:10, color:T.textFaint, letterSpacing:".7px", fontWeight:700 }}>
+                    {grupa.toUpperCase()} ({lista.length})
+                  </td>
+                </tr>
+                {lista.map(m=>(
+                  <tr key={m.id} className="tr" style={{ borderBottom:`1px solid ${T.bgPanel}` }}>
+                    <td style={{ padding:"8px 14px", color:T.textMuted }}>
+                      <div style={{ fontWeight:600 }}>{m.name}</div>
+                      {m.alias && <div style={{ fontSize:10, color:T.textFaint, marginTop:2 }}>{m.alias}</div>}
+                    </td>
+                    <td style={{ padding:"4px 14px" }}><input className="inp" type="number" step="0.1" min={0} value={m.pret} onChange={e=>updMat(m.id,"pret",e.target.value)} style={{ maxWidth:100, padding:"5px 8px", fontSize:12 }} /></td>
+                    <td style={{ padding:"4px 14px" }}><input className="inp" type="number" step="0.01" min={0} value={m.densitate} onChange={e=>updMat(m.id,"densitate",e.target.value)} style={{ maxWidth:100, padding:"5px 8px", fontSize:12 }} /></td>
+                    <td style={{ padding:"4px 14px" }}><input className="inp" type="number" step="0.05" min={0} value={m.mrr} onChange={e=>updMat(m.id,"mrr",e.target.value)} style={{ maxWidth:100, padding:"5px 8px", fontSize:12 }} /></td>
+                  </tr>
+                ))}
+              </Fragment>
             ))}
           </tbody>
         </table>
-        <div style={{ padding:"10px 20px", borderTop:"1px solid #1a2035", fontSize:10, color:T.textFaint, lineHeight:1.6 }}>
-          💡 <b>Factor MRR</b> (Material Removal Rate): 1.0 = aluminiu referință. Materiale mai grele se prelucrează mai lent (MRR mai mic). Aluminiu = 1.0, Inox = 0.25 (de 4× mai lent).
+        <div style={{ padding:"10px 20px", borderTop:`1px solid ${T.border}`, fontSize:10, color:T.textFaint, lineHeight:1.6 }}>
+          💡 <b>Factor MRR</b> (Material Removal Rate): 1.0 = aluminiu referință. Materiale mai grele se prelucrează mai lent (MRR mai mic). Aluminiu = 1.0, Inox = 0.25 (de 4× mai lent).<br/>
+          Denumirile secundare (EN / DIN / AISI) sunt folosite la recunoașterea automată a materialului din desen.
         </div>
       </div>
     </div>
