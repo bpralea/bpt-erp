@@ -1,0 +1,475 @@
+import React, { useState, useEffect, useMemo, useRef } from "react";
+import { qrSVG } from "./qr.js";
+import {
+  POSTURI_DEF, OPERATORI_DEF, SCHIMBURI_DEF, FAZE,
+  codFisa, parseCod, minute, deschisePePost, pornesteFisa, opresteFisa,
+  suspecte, oreZi, timpiReali, citesteLucrari, construiesteTimpi, descarca,
+} from "./pontaj.js";
+
+// Aplicația stă pe o tabletă, în hală, lângă o mașină. Deci: contrast mare,
+// ținte de atins cu mănuși de lucru, și nimic care să ceară citit atent.
+const T = {
+  bg: "#0f1419", panel: "#171d24", hover: "#222a33", input: "#10161c",
+  border: "#2a333d", text: "#e8edf2", muted: "#9aa7b4", dim: "#6b7986",
+  accent: "#2d7ff9", ok: "#1db954", warn: "#f0a020", rau: "#e5484d",
+};
+
+const usePersist = (key, initial) => {
+  const [v, setV] = useState(() => {
+    try { const r = localStorage.getItem(key); return r ? JSON.parse(r) : initial; }
+    catch { return initial; }
+  });
+  useEffect(() => { try { localStorage.setItem(key, JSON.stringify(v)); } catch {} }, [key, v]);
+  return [v, setV];
+};
+
+const fmtDur = (m) => {
+  const t = Math.round(m);
+  return t < 60 ? `${t} min` : `${Math.floor(t / 60)}h ${String(t % 60).padStart(2, "0")}m`;
+};
+const fmtOra = (ms) => new Date(ms).toLocaleTimeString("ro-RO", { hour: "2-digit", minute: "2-digit" });
+const azi = () => new Date().toISOString().slice(0, 10);
+
+const S = {
+  card: { background: T.panel, border: `1px solid ${T.border}`, borderRadius: 12, padding: 18 },
+  lbl: { fontSize: 11, color: T.dim, fontWeight: 700, marginBottom: 7, textTransform: "uppercase", letterSpacing: .5 },
+  inp: { width: "100%", padding: "14px 14px", borderRadius: 9, border: `1px solid ${T.border}`,
+         background: T.input, color: T.text, fontSize: 16, fontWeight: 600, boxSizing: "border-box" },
+  btn: (bg, fg = "#fff") => ({ background: bg, color: fg, padding: "16px 22px", borderRadius: 10,
+         fontSize: 16, fontWeight: 700, border: "none", cursor: "pointer", width: "100%" }),
+  mic: (bg, fg = "#fff") => ({ background: bg, color: fg, padding: "9px 15px", borderRadius: 8,
+         fontSize: 13, fontWeight: 600, border: "none", cursor: "pointer" }),
+};
+
+// ─── Scanner ─────────────────────────────────────────────────────────────────
+function Scanner({ onCod, onClose }) {
+  const vid = useRef(null);
+  const [err, setErr] = useState(null);
+  useEffect(() => {
+    let oprit = false, stream = null;
+    (async () => {
+      if (!("BarcodeDetector" in window)) {
+        setErr("Browserul acesta nu poate scana. Tastează codul scris pe fișă."); return;
+      }
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" } });
+        if (vid.current) { vid.current.srcObject = stream; await vid.current.play(); }
+        const det = new window.BarcodeDetector({ formats: ["qr_code"] });
+        const tick = async () => {
+          if (oprit || !vid.current) return;
+          try { const r = await det.detect(vid.current); if (r?.length) return onCod(r[0].rawValue); } catch {}
+          requestAnimationFrame(tick);
+        };
+        requestAnimationFrame(tick);
+      } catch (e) { setErr("Nu pot porni camera: " + (e.message || e)); }
+    })();
+    return () => { oprit = true; stream?.getTracks().forEach(t => t.stop()); };
+  }, [onCod]);
+  return (
+    <div style={{ position:"fixed", inset:0, background:"rgba(0,0,0,.9)", zIndex:900, display:"flex",
+                  flexDirection:"column", alignItems:"center", justifyContent:"center", gap:18, padding:20 }}>
+      {err ? <div style={{ color:"#fff", fontSize:16, textAlign:"center", maxWidth:380 }}>{err}</div>
+           : <video ref={vid} playsInline muted style={{ width:"min(92vw,480px)", borderRadius:14, background:"#000" }} />}
+      <div style={{ color:"#aab", fontSize:14 }}>Îndreaptă camera spre codul de pe fișă</div>
+      <button onClick={onClose} style={{ ...S.btn(T.hover, T.text), width:"auto", padding:"14px 40px" }}>Închide</button>
+    </div>
+  );
+}
+
+export default function App() {
+  const [ecran, setEcran] = useState("terminal");
+  const [pontaje, setPontaje] = usePersist("bptp_pontaje", []);
+  const [lucrari, setLucrari] = usePersist("bptp_lucrari", []);
+  const [operatori] = usePersist("bptp_operatori", OPERATORI_DEF);
+  const [posturi]   = usePersist("bptp_posturi",   POSTURI_DEF);
+  const [operatorId, setOperatorId] = usePersist("bptp_op", "");
+  const [postId, setPostId]         = usePersist("bptp_post", "");
+  const [mesaj, setMesaj] = useState(null);
+  const arata = (m, rau = false) => { setMesaj({ m, rau }); setTimeout(() => setMesaj(null), 3200); };
+
+  const [, forta] = useState(0);
+  useEffect(() => { const t = setInterval(() => forta(x => x + 1), 10000); return () => clearInterval(t); }, []);
+
+  const numeOp   = (id) => operatori.find(o => o.id === id)?.nume || id || "—";
+  const numePost = (id) => posturi.find(p => p.id === id)?.nume || id || "—";
+  const lucrareaLui = (cod) => lucrari.find(l => l.cod === cod);
+
+  const sus = useMemo(() => suspecte(pontaje), [pontaje]);
+
+  return (
+    <div style={{ fontFamily:"system-ui,-apple-system,'Segoe UI',sans-serif", background:T.bg,
+                  minHeight:"100vh", color:T.text, paddingBottom:30 }}>
+      <div style={{ borderBottom:`1px solid ${T.border}`, padding:"14px 18px", display:"flex",
+                    alignItems:"center", gap:14, background:T.panel, position:"sticky", top:0, zIndex:50 }}>
+        <div style={{ width:34, height:34, borderRadius:8, background:T.accent, display:"flex",
+                      alignItems:"center", justifyContent:"center", fontWeight:800, fontSize:17 }}>B</div>
+        <div style={{ flex:1, minWidth:0 }}>
+          <div style={{ fontWeight:800, fontSize:16, lineHeight:1.2 }}>Pontaj atelier</div>
+          <div style={{ fontSize:11, color:T.dim, letterSpacing:.6 }}>BPT-MOULDS</div>
+        </div>
+        {sus.length > 0 && (
+          <div onClick={() => setEcran("registru")} style={{ fontSize:12, color:T.warn, fontWeight:700, cursor:"pointer" }}>
+            ⚠ {sus.length}
+          </div>
+        )}
+      </div>
+
+      <div style={{ display:"flex", gap:8, padding:"14px 18px 0", flexWrap:"wrap" }}>
+        {[["terminal","⏱ Terminal"],["lucrari","🏷 Lucrări"],["registru","📋 Registru"],["export","↑ Export"]]
+          .map(([id, et]) => (
+          <button key={id} onClick={() => setEcran(id)}
+            style={S.mic(ecran===id ? T.accent : T.hover, ecran===id ? "#fff" : T.muted)}>{et}</button>
+        ))}
+      </div>
+
+      <div style={{ padding:18, maxWidth:680 }}>
+        {ecran === "terminal" && <Terminal {...{ pontaje, setPontaje, lucrari, operatori, posturi,
+          operatorId, setOperatorId, postId, setPostId, arata, numeOp, numePost, lucrareaLui }} />}
+        {ecran === "lucrari"  && <Lucrari  {...{ lucrari, setLucrari, arata }} />}
+        {ecran === "registru" && <Registru {...{ pontaje, setPontaje, operatori, sus, numeOp, numePost }} />}
+        {ecran === "export"   && <Export   {...{ pontaje, lucrari, arata }} />}
+      </div>
+
+      {mesaj && (
+        <div style={{ position:"fixed", left:16, right:16, bottom:18, background: mesaj.rau ? T.rau : T.ok,
+                      color:"#fff", padding:"14px 18px", borderRadius:10, fontWeight:700, fontSize:15,
+                      boxShadow:"0 8px 28px rgba(0,0,0,.45)", zIndex:800, maxWidth:650, margin:"0 auto" }}>
+          {mesaj.m}
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ─── Terminal ────────────────────────────────────────────────────────────────
+function Terminal({ pontaje, setPontaje, lucrari, operatori, posturi, operatorId, setOperatorId,
+                    postId, setPostId, arata, numeOp, numePost, lucrareaLui }) {
+  const [scan, setScan] = useState(false);
+  const [cod, setCod] = useState("");
+  const [faza, setFaza] = useState("productie");
+  const [bun, setBun] = useState("");
+  const [reb, setReb] = useState("");
+  const activ = deschisePePost(pontaje, postId)[0] || null;
+
+  const porneste = (c) => {
+    if (!operatorId || !postId) return arata("Alege întâi cine ești și pe ce lucrezi", true);
+    const p = parseCod(c);
+    if (!p) return arata("Cod nerecunoscut: " + String(c).slice(0, 40), true);
+    const l = lucrareaLui(String(c).trim());
+    const { pontaje: next, predatDeLa } = pornesteFisa(pontaje, {
+      cod: String(c).trim(), postId, operatorId, faza, numeReper: l?.numePiesa || p.reperId,
+    });
+    setPontaje(next); setScan(false); setCod("");
+    arata(predatDeLa && predatDeLa !== operatorId
+      ? `Preluat de la ${numeOp(predatDeLa)}`
+      : `Pornit: ${l?.numePiesa || p.reperId}`);
+  };
+
+  const opreste = () => {
+    if (!activ) return;
+    if (activ.faza === "productie" && bun === "") return arata("Scrie câte bucăți bune ai făcut", true);
+    setPontaje(opresteFisa(pontaje, activ.id, {
+      qtyBun: bun === "" ? null : Number(bun), qtyRebut: Number(reb) || 0 }));
+    setBun(""); setReb("");
+    arata(`Oprit după ${fmtDur(minute(activ.start, Date.now()))}`);
+  };
+
+  const l = activ ? lucrareaLui(activ.cod) : null;
+
+  return (
+    <div style={{ display:"flex", flexDirection:"column", gap:16 }}>
+      <div style={S.card}>
+        <div style={{ display:"grid", gap:12, gridTemplateColumns:"1fr 1fr" }}>
+          <div>
+            <div style={S.lbl}>Cine ești</div>
+            <select style={S.inp} value={operatorId} onChange={e => setOperatorId(e.target.value)}>
+              <option value="">— alege —</option>
+              {operatori.map(o => <option key={o.id} value={o.id}>{o.nume}</option>)}
+            </select>
+          </div>
+          <div>
+            <div style={S.lbl}>Pe ce lucrezi</div>
+            <select style={S.inp} value={postId} onChange={e => setPostId(e.target.value)}>
+              <option value="">— alege —</option>
+              {posturi.map(p => <option key={p.id} value={p.id}>{p.nume}</option>)}
+            </select>
+          </div>
+        </div>
+      </div>
+
+      {activ ? (
+        <div style={{ ...S.card, borderColor:T.ok, background:`${T.ok}0e` }}>
+          <div style={{ fontSize:12, color:T.ok, fontWeight:800, letterSpacing:.6 }}>ÎN LUCRU</div>
+          <div style={{ fontSize:23, fontWeight:800, marginTop:5 }}>{activ.numeReper}</div>
+          <div style={{ fontSize:13, color:T.muted, marginTop:5 }}>
+            {FAZE.find(f => f.id === activ.faza)?.nume} · {numeOp(activ.operatorId)} · de la {fmtOra(activ.start)}
+            {l?.qty ? ` · ${l.qty} buc de făcut` : ""}
+          </div>
+          <div style={{ fontSize:42, fontWeight:900, margin:"16px 0", fontVariantNumeric:"tabular-nums" }}>
+            {fmtDur(minute(activ.start, Date.now()))}
+          </div>
+          {activ.faza !== "intrerupere" && (
+            <div style={{ display:"grid", gap:12, gridTemplateColumns:"1fr 1fr", marginBottom:14 }}>
+              <div><div style={S.lbl}>Bucăți bune</div>
+                <input style={S.inp} inputMode="numeric" value={bun} onChange={e => setBun(e.target.value)}
+                  placeholder={l?.qty ? String(l.qty) : "ex. 12"} /></div>
+              <div><div style={S.lbl}>Rebut</div>
+                <input style={S.inp} inputMode="numeric" value={reb} onChange={e => setReb(e.target.value)} placeholder="0" /></div>
+            </div>
+          )}
+          <button onClick={opreste} style={S.btn(T.rau)}>■ Oprește</button>
+        </div>
+      ) : (
+        <div style={S.card}>
+          <div style={S.lbl}>Ce faci acum</div>
+          <div style={{ display:"flex", gap:8, marginBottom:16, flexWrap:"wrap" }}>
+            {FAZE.map(f => (
+              <button key={f.id} onClick={() => setFaza(f.id)} title={f.desc}
+                style={S.mic(faza===f.id ? T.accent : T.hover, faza===f.id ? "#fff" : T.muted)}>{f.nume}</button>
+            ))}
+          </div>
+          <button onClick={() => setScan(true)} style={{ ...S.btn(T.accent), marginBottom:14 }}>📷 Scanează fișa</button>
+          <div style={S.lbl}>sau tastează codul de pe fișă</div>
+          <div style={{ display:"flex", gap:9 }}>
+            <input style={{ ...S.inp, flex:1 }} value={cod} onChange={e => setCod(e.target.value)}
+              placeholder="BPT|…" onKeyDown={e => e.key === "Enter" && porneste(cod)} />
+            <button onClick={() => porneste(cod)} style={{ ...S.mic(T.hover, T.text), padding:"0 20px" }}>OK</button>
+          </div>
+        </div>
+      )}
+
+      <div style={S.card}>
+        <div style={S.lbl}>Ultimele pe {numePost(postId)}</div>
+        {pontaje.filter(p => p.postId === postId).slice(-6).reverse().map(p => (
+          <div key={p.id} style={{ display:"flex", justifyContent:"space-between", gap:10,
+                                    padding:"10px 0", borderBottom:`1px solid ${T.border}` }}>
+            <div style={{ minWidth:0 }}>
+              <div style={{ fontWeight:600 }}>{p.numeReper}</div>
+              <div style={{ color:T.dim, fontSize:11 }}>
+                {numeOp(p.operatorId)} · {FAZE.find(f=>f.id===p.faza)?.nume}{p.inchisDe === "predare" && " · predat"}
+              </div>
+            </div>
+            <div style={{ textAlign:"right", color:T.muted, fontSize:13, whiteSpace:"nowrap" }}>
+              {p.stop ? fmtDur(minute(p.start, p.stop)) : "în lucru"}
+              {p.qtyBun != null && <div style={{ fontSize:11, color:T.dim }}>{p.qtyBun} buc</div>}
+            </div>
+          </div>
+        ))}
+        {pontaje.filter(p => p.postId === postId).length === 0 &&
+          <div style={{ color:T.dim, fontSize:14 }}>Nimic încă pe postul ăsta.</div>}
+      </div>
+
+      {scan && <Scanner onCod={porneste} onClose={() => setScan(false)} />}
+    </div>
+  );
+}
+
+// ─── Lucrări: importate din ofertare sau scrise de mână ──────────────────────
+function Lucrari({ lucrari, setLucrari, arata }) {
+  const fis = useRef(null);
+  const [nou, setNou] = useState({ reper:"", operatie:"frezare", qty:"", oferta:"" });
+
+  const importa = async (f) => {
+    if (!f) return;
+    try {
+      const l = citesteLucrari(await f.text());
+      // nu suprascrie: adaugă ce lipsește, păstrează restul
+      setLucrari(prev => {
+        const m = new Map(prev.map(x => [x.cod, x]));
+        for (const x of l) m.set(x.cod, x);
+        return [...m.values()];
+      });
+      arata(`${l.length} lucrări importate`);
+    } catch (e) { arata(e.message || String(e), true); }
+  };
+
+  const adauga = () => {
+    if (!nou.reper.trim()) return arata("Scrie numărul reperului", true);
+    const of = nou.oferta.trim() || "MANUAL";
+    const cod = codFisa(of, nou.reper.trim(), nou.operatie);
+    setLucrari(p => [...p.filter(x => x.cod !== cod), {
+      cod, oferta: of, reper: nou.reper.trim(), operatie: nou.operatie,
+      numePiesa: nou.reper.trim(), qty: Number(nou.qty) || 1, timpEstimatMin: null, client:"", termen:"",
+    }]);
+    setNou({ ...nou, reper:"", qty:"" });
+    arata("Adăugat");
+  };
+
+  const tipareste = () => {
+    if (!lucrari.length) return arata("Nicio lucrare de tipărit", true);
+    const html = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>Fișe de lucru</title><style>
+ @page{size:A4;margin:10mm} body{font-family:system-ui,sans-serif;margin:0}
+ .g{display:grid;grid-template-columns:1fr 1fr;gap:6mm}
+ .f{border:1px solid #333;border-radius:3mm;padding:4mm;display:flex;gap:4mm;align-items:center;break-inside:avoid}
+ .t{flex:1;min-width:0} .n{font-size:13pt;font-weight:700;margin:0 0 1mm}
+ .o{font-size:11pt;text-transform:uppercase;letter-spacing:.5pt;margin:0 0 2mm}
+ .m{font-size:8pt;color:#555;margin:0;word-break:break-all}</style></head><body><div class="g">
+${lucrari.map(l => `<div class="f">${qrSVG(l.cod, 96)}<div class="t">
+<p class="n">${String(l.numePiesa).replace(/</g,"&lt;")}</p><p class="o">${String(l.operatie).replace(/</g,"&lt;")}</p>
+<p class="m">${l.qty} buc${l.client ? " · " + String(l.client).replace(/</g,"&lt;") : ""}</p>
+<p class="m">${l.cod.replace(/</g,"&lt;")}</p></div></div>`).join("")}
+</div><script>window.onload=()=>window.print()</script></body></html>`;
+    const w = window.open("", "_blank");
+    if (!w) return arata("Permite ferestrele pop-up ca să poți tipări", true);
+    w.document.write(html); w.document.close();
+  };
+
+  return (
+    <div style={{ display:"flex", flexDirection:"column", gap:16 }}>
+      <div style={S.card}>
+        <div style={S.lbl}>Din aplicația de ofertare</div>
+        <div style={{ fontSize:13, color:T.muted, marginBottom:14, lineHeight:1.6 }}>
+          În ofertare apeși „Export lucrări" şi încarci aici fişierul. Lucrările existente rămân.
+        </div>
+        <input ref={fis} type="file" accept=".json,application/json" style={{ display:"none" }}
+          onChange={e => importa(e.target.files[0])} />
+        <button onClick={() => fis.current?.click()} style={S.btn(T.accent)}>↓ Încarcă lucrări</button>
+      </div>
+
+      <div style={S.card}>
+        <div style={S.lbl}>Sau adaugă de mână</div>
+        <div style={{ display:"grid", gap:10, gridTemplateColumns:"1fr 1fr" }}>
+          <input style={S.inp} placeholder="Reper (ex. 98350-A)" value={nou.reper}
+            onChange={e => setNou({ ...nou, reper:e.target.value })} />
+          <select style={S.inp} value={nou.operatie} onChange={e => setNou({ ...nou, operatie:e.target.value })}>
+            {["debitare","strunjire","frezare","finisare","tratament","control"].map(o =>
+              <option key={o} value={o}>{o}</option>)}
+          </select>
+          <input style={S.inp} inputMode="numeric" placeholder="Bucăți" value={nou.qty}
+            onChange={e => setNou({ ...nou, qty:e.target.value })} />
+          <input style={S.inp} placeholder="Comandă (opțional)" value={nou.oferta}
+            onChange={e => setNou({ ...nou, oferta:e.target.value })} />
+        </div>
+        <button onClick={adauga} style={{ ...S.btn(T.hover, T.text), marginTop:12 }}>+ Adaugă</button>
+      </div>
+
+      <div style={S.card}>
+        <div style={{ display:"flex", justifyContent:"space-between", alignItems:"center", marginBottom:12 }}>
+          <div style={S.lbl}>{lucrari.length} lucrări</div>
+          {lucrari.length > 0 && (
+            <div style={{ display:"flex", gap:8 }}>
+              <button onClick={tipareste} style={S.mic(T.accent)}>🖨 Tipărește fișele</button>
+              <button onClick={() => confirm("Ștergi toate lucrările?") && setLucrari([])}
+                style={S.mic(T.hover, T.rau)}>Golește</button>
+            </div>
+          )}
+        </div>
+        {lucrari.slice(0, 40).map(l => (
+          <div key={l.cod} style={{ display:"flex", gap:12, alignItems:"center",
+                                     padding:"9px 0", borderTop:`1px solid ${T.border}` }}>
+            <div style={{ flex:1, minWidth:0 }}>
+              <div style={{ fontWeight:600 }}>{l.numePiesa}</div>
+              <div style={{ color:T.dim, fontSize:11 }}>{l.operatie} · {l.qty} buc{l.oferta ? ` · ${l.oferta}` : ""}</div>
+            </div>
+            <div style={{ flexShrink:0 }} dangerouslySetInnerHTML={{ __html: qrSVG(l.cod, 44, 2) }} />
+          </div>
+        ))}
+        {lucrari.length === 0 && <div style={{ color:T.dim, fontSize:14 }}>Nicio lucrare încă.</div>}
+        {lucrari.length > 40 && <div style={{ color:T.dim, fontSize:12, paddingTop:10 }}>…și încă {lucrari.length-40}</div>}
+      </div>
+    </div>
+  );
+}
+
+// ─── Registru ────────────────────────────────────────────────────────────────
+function Registru({ pontaje, setPontaje, operatori, sus, numeOp, numePost }) {
+  const [zi, setZi] = useState(azi());
+  return (
+    <div style={{ display:"flex", flexDirection:"column", gap:16 }}>
+      <div style={S.card}>
+        <input type="date" value={zi} onChange={e => setZi(e.target.value)}
+          style={{ ...S.inp, marginBottom:14 }} />
+        <table style={{ width:"100%", borderCollapse:"collapse", fontSize:14 }}>
+          <thead><tr style={{ color:T.dim, fontSize:11, textAlign:"left" }}>
+            <th style={{ padding:"6px 2px" }}>Operator</th><th>Normă</th><th>Supliment.</th><th>Total</th>
+          </tr></thead>
+          <tbody>
+            {operatori.map(o => {
+              const h = oreZi(pontaje, o.id, zi, operatori);
+              if (h.total === 0) return null;
+              return (
+                <tr key={o.id} style={{ borderTop:`1px solid ${T.border}` }}>
+                  <td style={{ padding:"9px 2px", fontWeight:600 }}>{o.nume}</td>
+                  <td style={{ color:T.muted }}>{fmtDur(h.normal)}</td>
+                  <td style={{ color: h.suplimentar>0 ? T.warn : T.dim, fontWeight: h.suplimentar>0?700:400 }}>
+                    {h.suplimentar>0 ? fmtDur(h.suplimentar) : "—"}</td>
+                  <td style={{ fontWeight:700 }}>{fmtDur(h.total)}</td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+        <div style={{ fontSize:11, color:T.dim, marginTop:12, lineHeight:1.6 }}>
+          Schimbul 1: {SCHIMBURI_DEF[1].start}–{SCHIMBURI_DEF[1].stop} · Schimbul 2: {SCHIMBURI_DEF[2].start}–{SCHIMBURI_DEF[2].stop}.
+          Pauza de {SCHIMBURI_DEF[1].pauzaMin} min e inclusă în timpul de lucru şi nu se scade din orele plătite.
+        </div>
+      </div>
+
+      {sus.length > 0 && (
+        <div style={{ ...S.card, borderColor:T.warn }}>
+          <div style={{ fontWeight:700, color:T.warn, marginBottom:4 }}>De verificat</div>
+          <div style={{ fontSize:12, color:T.muted, marginBottom:12, lineHeight:1.6 }}>
+            Astea nu intră în calculul timpilor. Un pontaj lăsat deschis peste noapte ar strica media.
+          </div>
+          {sus.map(p => (
+            <div key={p.id} style={{ display:"flex", justifyContent:"space-between", alignItems:"center",
+                                      gap:10, padding:"10px 0", borderTop:`1px solid ${T.border}` }}>
+              <div style={{ minWidth:0 }}>
+                <div style={{ fontWeight:600 }}>{p.numeReper || p.cod}</div>
+                <div style={{ color:T.dim, fontSize:11 }}>
+                  {numeOp(p.operatorId)} · {numePost(p.postId)} · {fmtOra(p.start)} ·{" "}
+                  {p.stop ? fmtDur(minute(p.start, p.stop)) : "încă deschis"}
+                </div>
+              </div>
+              <button onClick={() => setPontaje(pontaje.filter(x => x.id !== p.id))}
+                style={S.mic(T.hover, T.rau)}>Șterge</button>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ─── Export către ofertare ───────────────────────────────────────────────────
+function Export({ pontaje, lucrari, arata }) {
+  const t = useMemo(() => construiesteTimpi(pontaje, lucrari), [pontaje, lucrari]);
+  return (
+    <div style={{ display:"flex", flexDirection:"column", gap:16 }}>
+      <div style={S.card}>
+        <div style={S.lbl}>Timpi măsuraţi</div>
+        <div style={{ fontSize:13, color:T.muted, marginBottom:14, lineHeight:1.6 }}>
+          Descarcă fişierul şi încarcă-l în aplicaţia de ofertare, la „Import timpi reali".
+          Acolo se compară cu estimările şi se corectează coeficienţii.
+          Pontajele marcate „de verificat" nu sunt incluse.
+        </div>
+        <div style={{ fontSize:34, fontWeight:900, marginBottom:14 }}>
+          {t.timpi.length} <span style={{ fontSize:14, fontWeight:600, color:T.dim }}>repere măsurate</span>
+        </div>
+        <button onClick={() => { descarca(`timpi-${azi()}.json`, JSON.stringify(t, null, 1)); arata("Descărcat"); }}
+          disabled={!t.timpi.length} style={{ ...S.btn(T.accent), opacity: t.timpi.length ? 1 : .45 }}>
+          ↑ Descarcă timpii
+        </button>
+      </div>
+
+      <div style={S.card}>
+        <div style={S.lbl}>Ce conţine</div>
+        {t.timpi.slice(0, 15).map(x => (
+          <div key={x.cod} style={{ display:"flex", justifyContent:"space-between", gap:10,
+                                     padding:"9px 0", borderTop:`1px solid ${T.border}`, fontSize:13 }}>
+            <div style={{ minWidth:0 }}>
+              <div style={{ fontWeight:600 }}>{x.numePiesa}</div>
+              <div style={{ color:T.dim, fontSize:11 }}>{x.operatie || "—"} · {x.qty} buc</div>
+            </div>
+            <div style={{ textAlign:"right", whiteSpace:"nowrap" }}>
+              <div style={{ fontWeight:700 }}>{x.minPeBucata ?? "—"} min/buc</div>
+              {x.timpEstimatMin != null &&
+                <div style={{ fontSize:11, color:T.dim }}>estimat {x.timpEstimatMin} min</div>}
+            </div>
+          </div>
+        ))}
+        {!t.timpi.length && <div style={{ color:T.dim, fontSize:14 }}>Niciun pontaj închis cu cantitate încă.</div>}
+      </div>
+    </div>
+  );
+}
