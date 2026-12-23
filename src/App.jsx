@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback, useMemo, Fragment } from "react";
+import TabTimpi from "./TabTimpi.jsx";
 
 // ─── DATE INIȚIALE (folosite doar la primul rulaj) ────────────────────────────
 const CLIENTI_DEF = [
@@ -39,9 +40,20 @@ const TARIFE_DEF = {
   frezare3:     45,   // €/h frezare CNC 3-axe
   strungCNC:    45,   // €/h strung CNC ax Y
   strungConv:   30,   // €/h strung convențional
-  marja:        30,   // % marjă profit
+  // Schema de calcul (ca în calculația germană):
+  //   cost fabricație → + regie → cost prim → + profit → − discount → preț
+  regie:        10,   // % regie: chirie, utilități, scule, contabilitate, timp ofertare
+  profit:     18.2,   // % profit efectiv (18.2% peste regia de 10% = 30% total, ca înainte)
+  discount:      0,   // % discount comercial acordat
+  marja:        30,   // (păstrat pentru compatibilitate cu ofertele vechi)
   setupFrezare: 25,   // € fix programare + prindere
   setupStrung:  15,   // € fix prindere strung
+  // Termen de livrare
+  debitare:     25,   // €/h fierăstrău
+  control:      30,   // €/h banc de control
+  capacitateOreZi: 7, // ore efective de mașină pe zi alocate unei comenzi
+  zileMaterial:    5, // zile lucrătoare aprovizionare material din stoc furnizor
+  zileTampon:      2, // rezervă pentru control, ambalare, imprevizibil
 };
 
 // grupa = pentru filtrare/organizare | vc = viteză așchiere orientativă (m/min, carburi)
@@ -85,6 +97,25 @@ const MATERIALE_DEF = [
 // timpBaza = min/cm³ material îndepărtat (referință Aluminiu MRR=1.0)
 // Pentru oțel (MRR=0.45) timpul real va fi ÷0.45 (deci ~2.2× mai lent)
 // setup = min fix per piesă (programare + prindere)
+// ─── TRATAMENTE ULTERIOARE (subcontractate sau interne) ──────────────────────
+// Facturate uzual la kg, cu un minim pe lot. pretKg = €/kg, minLot = € minim comandă.
+// Se aplică pe masa piesei FINITE × cantitate.
+const TRATAMENTE_DEF = [
+  { id:"zinc_alb",   name:"Zincare albă",          grupa:"Acoperire",  pretKg: 3.2,  minLot: 30, leadZile: 4, alias:"verzinkt, zinc plating, galvanizare, zincare alba" },
+  { id:"zinc_galb",  name:"Zincare galbenă",       grupa:"Acoperire",  pretKg: 3.6,  minLot: 30, leadZile: 4, alias:"gelb verzinkt" },
+  { id:"brunare",    name:"Brunare / înnegrire",   grupa:"Acoperire",  pretKg: 2.8,  minLot: 25, leadZile: 3, alias:"zwarten, brüniert, brunieren, blackening, black oxid, oxidare neagra, oxidat negru, burnishing" },
+  { id:"fosfatare",  name:"Fosfatare",             grupa:"Acoperire",  pretKg: 3.0,  minLot: 30, leadZile: 4, alias:"phosphatiert" },
+  { id:"nichelare",  name:"Nichelare chimică",     grupa:"Acoperire",  pretKg: 18.0, minLot: 60, leadZile: 7, alias:"vernickelt, nickel plating" },
+  { id:"anodizare",  name:"Anodizare (eloxare)",   grupa:"Acoperire",  pretKg: 12.0, minLot: 45, leadZile: 5, alias:"eloxiert, anodized, eloxal" },
+  { id:"vopsire",    name:"Vopsire în câmp electrostatic", grupa:"Acoperire", pretKg: 5.0, minLot: 40, leadZile: 5, alias:"pulverbeschichtet, powder coating, RAL" },
+  { id:"calire",     name:"Călire + revenire",     grupa:"Termic",     pretKg: 3.5,  minLot: 45, leadZile: 7, alias:"gehärtet, hardened, hardening, calire, HRC" },
+  { id:"nitrurare",  name:"Nitrurare",             grupa:"Termic",     pretKg: 8.0,  minLot: 60, leadZile: 10, alias:"nitriert, nitriding" },
+  { id:"cementare",  name:"Cementare",             grupa:"Termic",     pretKg: 6.0,  minLot: 55, leadZile: 8, alias:"einsatzgehärtet, case hardening" },
+  { id:"detensionare",name:"Detensionare",         grupa:"Termic",     pretKg: 2.0,  minLot: 35, leadZile: 5, alias:"spannungsarm, stress relief" },
+  { id:"sablare",    name:"Sablare",               grupa:"Mecanic",    pretKg: 1.5,  minLot: 20, leadZile: 2, alias:"gestrahlt, sandblasting, shot blasting, glasperlgestrahlt, sablare" },
+  { id:"vibrofinis", name:"Vibrofinisare / debavurare", grupa:"Mecanic", pretKg: 1.8, minLot: 20, leadZile: 2, alias:"entgratet, deburring, tumbling" },
+];
+
 const CATEGORII_DEF = [
   { id: 1, name: "Strunjit simplu (axe, bucșe, șuruburi)",     icon: "⟳",  tip: "strung",      timpBaza: 0.035, setup: 8,  complexitate: 1.0, descriere: "Piese cilindrice simple cu operații de bază" },
   { id: 2, name: "Strunjit complex (cu operații ax Y)",        icon: "⊚",  tip: "strungCNC",   timpBaza: 0.045, setup: 15, complexitate: 1.3, descriere: "Piese cu frezări laterale, găuriri pe ax Y" },
@@ -165,6 +196,241 @@ function usePersist(key, defaultVal) {
 }
 
 // ─── PDF GENERATOR (print-to-PDF via browser) ─────────────────────────────────
+// ─── TVA pentru ofertă/factură ───────────────────────────────────────────────
+// RO → 19%. UE cu cod valid de TVA → taxare inversă 0%. Non-UE → export 0%.
+const TARI_UE = ["AT","BE","BG","CY","CZ","DE","DK","EE","ES","FI","FR","GR","HR","HU",
+                 "IE","IT","LT","LU","LV","MT","NL","PL","PT","RO","SE","SI","SK"];
+function determinaTVA(client, mod) {
+  if (mod === "ro19")   return { cota: 19, nota: null };
+  if (mod === "scutit") return { cota: 0,  nota: "Scutit de TVA" };
+  const tara = (client?.tara || "RO").toUpperCase();
+  const areCod = !!(client?.cui && String(client.cui).trim().length > 4);
+  if (tara === "RO") return { cota: 19, nota: null };
+  if (TARI_UE.includes(tara)) {
+    return areCod
+      ? { cota: 0, nota: "Taxare inversă — art. 331 Cod fiscal / Directiva 2006/112/CE art. 196. TVA se datorează de beneficiar." }
+      : { cota: 19, nota: "Client UE fără cod valid de TVA — se aplică TVA din România." };
+  }
+  return { cota: 0, nota: "Livrare la export — scutit de TVA cu drept de deducere (art. 294 Cod fiscal)." };
+}
+
+// ─── OFERTĂ TEHNICĂ (multi-reper, cu scară de prețuri și termen per poziție) ──
+function generateOfertaPDF(oferta, clienti, categorii, materiale, tarife) {
+  const cl = clienti.find(x => x.id === oferta.clientId) || {};
+  const repere = Array.isArray(oferta.repere) && oferta.repere.length
+    ? oferta.repere
+    : [{ ...oferta, id: "unic" }];   // ofertă mono-reper → o singură poziție
+
+  const esc = (s) => String(s ?? "").replace(/[&<>]/g, m => ({ "&":"&amp;", "<":"&lt;", ">":"&gt;" }[m]));
+
+  const pozitii = repere.map((r, i) => {
+    const est = calcEstimare(r, categorii, materiale, tarife);
+    const mat = materiale.find(m => m.id === r.matId);
+    const qty = Math.max(1, Number(r.qty) || 1);
+    const pretBuc = r.overridePret != null ? r.overridePret : (est?.pretBuc ?? r.pretBuc ?? 0);
+
+    // Scara de prețuri — doar treptele diferite de cantitatea cerută
+    const scara = TREPTE_QTY.filter(q => q !== qty).map(q => {
+      const e = calcEstimare({ ...r, qty: q }, categorii, materiale, tarife);
+      return e ? { q, buc: e.pretBuc, zile: e.termenZile } : null;
+    }).filter(Boolean);
+
+    const trat = (r.tratamente || [])
+      .map(id => TRATAMENTE_DEF.find(t => t.id === id)?.name)
+      .filter(Boolean);
+
+    const specs = [
+      mat?.name,
+      r.ra ? `Rugozitate max. Ra ${r.ra}` : null,
+      r.tolClasa ? `Toleranțe generale DIN ISO 2768-${{f:"1 f",m:"1 m",c:"1 c",v:"1 v"}[r.tolClasa] || "1 m"}` : null,
+      r.aleazjPrecis ? "Alezaj precis H7" : null,
+      r.nrGauri > 0 ? `${r.nrGauri}× filet ${r.filetGauri}` : null,
+      trat.length ? `Tratament: ${trat.join(", ")}` : null,
+    ].filter(Boolean);
+
+    return { i: i+1, r, est, qty, pretBuc, scara, specs, mat };
+  });
+
+  const subtotalRepere = pozitii.reduce((s,p) => s + p.pretBuc * p.qty, 0);
+  const liniiExtra = (oferta.liniiExtra || []).filter(l => l.den && Number(l.val) > 0);
+  const subtotalExtra = liniiExtra.reduce((s,l) => s + Number(l.val), 0);
+  const subtotal = subtotalRepere + subtotalExtra;
+  const tva = determinaTVA(cl, oferta.tvaMod);
+  const valTVA = subtotal * tva.cota / 100;
+  const totalBrut = subtotal + valTVA;
+  const termenOferta = Math.max(...pozitii.map(p => p.est?.termenZile || 0));
+  const valabilitate = oferta.valabilitate || 30;
+
+  const randuri = pozitii.map(p => `
+    <tr>
+      <td class="c" style="vertical-align:top">${p.i}</td>
+      <td style="vertical-align:top">
+        <div class="den">${esc(p.r.numePiesa || "Reper")}</div>
+        <div class="spec">${p.specs.map(esc).join(" · ")}</div>
+        <div class="spec">Termen: ${p.est?.termenZile ?? "—"} zile lucrătoare de la comandă</div>
+        ${p.scara.length ? `
+        <div class="scara">
+          <div class="scara-t">Prețuri pe cantități:</div>
+          ${p.scara.map(s => `<div class="scara-r"><span>${s.q} buc</span><span>${fmtE(s.buc)}/buc</span><span>${s.zile} zile</span></div>`).join("")}
+        </div>` : ""}
+      </td>
+      <td class="c" style="vertical-align:top">${p.qty}</td>
+      <td class="r" style="vertical-align:top">${fmtE(p.pretBuc)}</td>
+      <td class="r b" style="vertical-align:top">${fmtE(p.pretBuc * p.qty)}</td>
+    </tr>`).join("") + liniiExtra.map((l,k) => `
+    <tr>
+      <td class="c" style="vertical-align:top">${pozitii.length + k + 1}</td>
+      <td style="vertical-align:top"><div class="den">${esc(l.den)}</div>${l.obs ? `<div class="spec">${esc(l.obs)}</div>` : ""}</td>
+      <td class="c" style="vertical-align:top">1</td>
+      <td class="r" style="vertical-align:top">${fmtE(l.val)}</td>
+      <td class="r b" style="vertical-align:top">${fmtE(l.val)}</td>
+    </tr>`).join("");
+
+  const html = `<!DOCTYPE html><html lang="ro"><head><meta charset="UTF-8">
+<title>Ofertă ${esc(oferta.nr || "")}</title>
+<style>
+  @page { size:A4; margin:14mm 12mm; }
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{font-family:'Segoe UI',Arial,sans-serif;color:#0f172a;font-size:11px;line-height:1.45}
+  .wrap{max-width:186mm;margin:0 auto}
+  .head{display:flex;justify-content:space-between;border-bottom:2px solid #1d4ed8;padding-bottom:10px;margin-bottom:14px}
+  .logo{font-size:17px;font-weight:800;color:#1d4ed8;letter-spacing:-.3px}
+  .firma{font-size:9.5px;color:#475569;margin-top:3px;line-height:1.5}
+  .doc{text-align:right}
+  .doc .t{font-size:15px;font-weight:800;letter-spacing:.5px}
+  .doc .m{font-size:9.5px;color:#475569;margin-top:3px}
+  .parti{display:flex;gap:14px;margin-bottom:14px}
+  .parte{flex:1;border:1px solid #e2e8f0;border-radius:5px;padding:9px 11px}
+  .parte .lab{font-size:8.5px;color:#94a3b8;letter-spacing:.7px;font-weight:700;margin-bottom:4px}
+  .parte .nume{font-weight:700;font-size:11.5px}
+  .parte .det{font-size:9.5px;color:#475569;margin-top:2px;line-height:1.5}
+  table{width:100%;border-collapse:collapse;margin-bottom:12px}
+  th{background:#f1f5f9;font-size:8.5px;letter-spacing:.6px;color:#475569;padding:7px 8px;text-align:left;border-bottom:1.5px solid #cbd5e1}
+  td{padding:9px 8px;border-bottom:1px solid #e2e8f0}
+  .c{text-align:center}.r{text-align:right}.b{font-weight:700}
+  .den{font-weight:700;font-size:11.5px}
+  .spec{font-size:9.5px;color:#475569;margin-top:2px}
+  .scara{margin-top:6px;background:#f8fafc;border-left:2px solid #cbd5e1;padding:5px 9px;display:inline-block;min-width:170px}
+  .scara-t{font-size:8.5px;color:#94a3b8;font-weight:700;letter-spacing:.4px;margin-bottom:3px}
+  .scara-r{display:flex;gap:14px;font-size:9.5px;color:#334155}
+  .scara-r span:first-child{min-width:42px}
+  .scara-r span:nth-child(2){min-width:62px;text-align:right;font-weight:600}
+  .scara-r span:last-child{color:#94a3b8}
+  .tot{display:flex;justify-content:flex-end;margin-bottom:14px}
+  .tot table{width:auto;min-width:210px}
+  .tot td{padding:5px 10px;border:none;font-size:11px}
+  .tot .fin td{border-top:1.5px solid #1d4ed8;font-size:13px;font-weight:800;color:#1d4ed8;padding-top:7px}
+  .cond{border:1px solid #e2e8f0;border-radius:5px;padding:10px 12px;font-size:9.5px;color:#475569;line-height:1.6;margin-bottom:12px}
+  .cond b{color:#0f172a}
+  .cond-t{width:100%;margin-bottom:7px}
+  .cond-t td{padding:2px 0;border:none;font-size:9.5px}
+  .cond-t td:nth-child(odd){color:#94a3b8;width:15%}
+  .cond-t td:nth-child(even){color:#0f172a;font-weight:600;width:35%}
+  .cond-txt{border-top:1px solid #e2e8f0;padding-top:6px}
+  .tva-nota{font-size:9px;color:#64748b;font-style:italic;text-align:right;margin:-8px 0 12px}
+  .txt-lib{font-size:10px;color:#334155;line-height:1.6;margin-bottom:12px;white-space:pre-wrap}
+  .foot{display:flex;justify-content:space-between;align-items:flex-end;border-top:1px solid #e2e8f0;padding-top:10px;font-size:9px;color:#94a3b8}
+  .sign{text-align:center;min-width:150px}
+  .sign .l{border-top:1px solid #cbd5e1;margin-top:34px;padding-top:4px;font-size:9.5px;color:#475569}
+</style></head><body><div class="wrap">
+
+  <div class="head">
+    <div>
+      <div class="logo">BPT-MOULDS MANUFACTURING</div>
+      <div class="firma">
+        ${esc(FIRMA.sediu)}<br>
+        Punct de lucru: ${esc(FIRMA.lucru)}<br>
+        CUI ${esc(FIRMA.cui)} · Reg. Com. ${esc(FIRMA.reg)}<br>
+        ${esc(FIRMA.tel)} · ${esc(FIRMA.email)}
+      </div>
+    </div>
+    <div class="doc">
+      <div class="t">OFERTĂ DE PREȚ</div>
+      <div class="m">
+        Nr. <b>${esc(oferta.nr || "—")}</b><br>
+        Data: ${new Date(oferta.data || Date.now()).toLocaleDateString("ro-RO")}<br>
+        ${oferta.nrCerere ? "Ref. cerere: " + esc(oferta.nrCerere) + "<br>" : ""}
+        Valabilitate: ${valabilitate} zile
+      </div>
+    </div>
+  </div>
+
+  <div class="parti">
+    <div class="parte">
+      <div class="lab">CĂTRE</div>
+      <div class="nume">${esc(cl.name || "—")}</div>
+      <div class="det">
+        ${cl.tara ? esc(cl.tara) + "<br>" : ""}
+        ${cl.contact ? "În atenția: " + esc(cl.contact) + "<br>" : ""}
+        ${cl.email ? esc(cl.email) + "<br>" : ""}
+        ${cl.cui ? "TVA: " + esc(cl.cui) : ""}
+      </div>
+    </div>
+    <div class="parte">
+      <div class="lab">OBIECT</div>
+      <div class="nume">${esc(oferta.titluOferta || "Piese prelucrate CNC")}</div>
+      <div class="det">
+        ${pozitii.length} ${pozitii.length === 1 ? "poziție" : "poziții"}<br>
+        Termen livrare: ${termenOferta} zile lucrătoare de la comandă
+      </div>
+    </div>
+  </div>
+
+  ${oferta.textIntro ? `<div class="txt-lib">${esc(oferta.textIntro)}</div>` : ""}
+
+  <table>
+    <thead><tr>
+      <th class="c" style="width:26px">POZ.</th>
+      <th>DENUMIRE ȘI SPECIFICAȚII</th>
+      <th class="c" style="width:44px">BUC.</th>
+      <th class="r" style="width:74px">PREȚ/BUC</th>
+      <th class="r" style="width:80px">VALOARE</th>
+    </tr></thead>
+    <tbody>${randuri}</tbody>
+  </table>
+
+  <div class="tot"><table>
+    <tr><td>Subtotal net</td><td class="r b">${fmtE(subtotal)}</td></tr>
+    <tr><td>TVA ${tva.cota}%</td><td class="r b">${fmtE(valTVA)}</td></tr>
+    <tr class="fin"><td>TOTAL</td><td class="r">${fmtE(totalBrut)}</td></tr>
+  </table></div>
+  ${tva.nota ? `<div class="tva-nota">${esc(tva.nota)}</div>` : ""}
+
+  <div class="cond">
+    <table class="cond-t">
+      <tr><td>Valabilitate ofertă</td><td>${valabilitate} zile de la data emiterii</td>
+          <td>Termen livrare</td><td>${termenOferta} zile lucrătoare de la comandă</td></tr>
+      <tr><td>Condiție de plată</td><td>${esc(oferta.termenPlata || "—")}</td>
+          <td>Condiție de livrare</td><td>${esc(oferta.incoterm || "—")}</td></tr>
+      <tr><td>Mod de expediere</td><td>${esc(oferta.metodaLivrare || "—")}</td>
+          <td>Monedă</td><td>EUR</td></tr>
+    </table>
+    <div class="cond-txt">
+      Prețurile pe cantități sunt valabile pentru comandă unică lansată integral.
+      Termenele curg de la confirmarea comenzii și primirea documentației tehnice complete.
+      Modificările de desen după lansare pot afecta prețul și termenul.<br>
+      <b>Plată:</b> ${esc(FIRMA.banca)} · IBAN ${esc(FIRMA.iban)} · SWIFT ${esc(FIRMA.swift)}
+      ${oferta.obs ? "<br><b>Observații:</b> " + esc(oferta.obs) : ""}
+    </div>
+  </div>
+  ${oferta.textFinal ? `<div class="txt-lib">${esc(oferta.textFinal)}</div>` : ""}
+
+  <div class="foot">
+    <div>
+      ${esc(FIRMA.name)} · ${esc(FIRMA.web)}<br>
+      Document generat electronic · ${new Date().toLocaleString("ro-RO")}
+    </div>
+    <div class="sign"><div class="l">Semnătură și ștampilă</div></div>
+  </div>
+
+</div>
+<script>window.onload=()=>{window.print();}<\/script>
+</body></html>`;
+
+  const w = window.open("", "_blank", "width=980,height=760");
+  if (w) { w.document.write(html); w.document.close(); }
+}
+
 function generatePDF(type, doc, clienti, produse) {
   const cl = clienti.find(x => x.id === doc.clientId) || {};
   const isFactura = type === "factura";
@@ -323,11 +589,27 @@ export default function App() {
   const [tarife,     setTarife]     = usePersist("bpt_tarife",     TARIFE_DEF);
   const [materiale,  setMateriale]  = usePersist("bpt_materiale",  MATERIALE_DEF);
   const [categorii,  setCategorii]  = usePersist("bpt_categorii",  CATEGORII_DEF);
+  const [timpiReali, setTimpiReali] = usePersist("bpt_timpi_reali", null);
   const [themeName,  setThemeName]  = usePersist("bpt_theme",      "dark");
   const [toast,      setToast]      = useState(null);
   const T = THEMES[themeName] || THEMES.dark;
 
   const showToast = (msg, type="ok") => { setToast({ msg, type }); setTimeout(() => setToast(null), 2800); };
+
+  // ─── MIGRARE: separă marja unică în regie + profit, păstrând prețul ────────
+  // Vechiul "marjă 30%" devine regie 10% + profit 18.2% → 1.10 × 1.182 = 1.30
+  useEffect(() => {
+    if (tarife.regie != null && tarife.profit != null) return;
+    const marjaVeche = tarife.marja != null ? tarife.marja : 30;
+    const regie = 10;
+    const profit = ((1 + marjaVeche / 100) / (1 + regie / 100) - 1) * 100;
+    setTarife(p => ({
+      ...p,
+      regie,
+      profit: Math.round(profit * 10) / 10,
+      discount: p.discount ?? 0,
+    }));
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   // ─── MIGRARE: completează materialele noi fără a pierde prețurile editate ───
   // Rulează o singură dată, la pornire. Materialele existente își păstrează
@@ -349,7 +631,7 @@ export default function App() {
     });
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const ctx = { clienti, setClienti, produse, setProduse, comenzi, setComenzi, facturi, setFacturi, oferte, setOferte, tarife, setTarife, materiale, setMateriale, categorii, setCategorii, showToast, generatePDF, T, themeName };
+  const ctx = { clienti, setClienti, produse, setProduse, comenzi, setComenzi, facturi, setFacturi, oferte, setOferte, tarife, setTarife, materiale, setMateriale, categorii, setCategorii, timpiReali, setTimpiReali, showToast, generatePDF, T, themeName };
   const urgent = comenzi.filter(c => c.prio==="urgent" && c.etapa!=="Facturat").length;
 
   const resetAll = () => {
@@ -384,6 +666,7 @@ export default function App() {
     { id:"ofertare",  icon:"€", label:"Ofertare"     },
     { id:"comenzi",   icon:"◻", label:"Comenzi"      },
     { id:"flux",      icon:"⟳", label:"Flux Lucru"   },
+    { id:"timpi",     icon:"⏱", label:"Timpi reali"  },
     { id:"clienti",   icon:"◎", label:"Clienți"      },
     { id:"produse",   icon:"▣", label:"Produse"      },
     { id:"facturi",   icon:"◇", label:"Facturi"      },
@@ -550,6 +833,7 @@ export default function App() {
           {tab==="ofertare"  && <TabOfertare  {...ctx} setTab={setTab} />}
           {tab==="comenzi"   && <TabComenzi   {...ctx} />}
           {tab==="flux"      && <TabFlux      {...ctx} />}
+          {tab==="timpi"     && <TabTimpi     {...ctx} />}
           {tab==="clienti"   && <TabClienti   {...ctx} />}
           {tab==="produse"   && <TabProduse   {...ctx} />}
           {tab==="facturi"   && <TabFacturi   {...ctx} />}
@@ -1275,6 +1559,269 @@ async function extractWithAI(file, onProgress) {
 
 
 // Parse text extras → date structurate
+// ─── DXF: citire directă a desenului ─────────────────────────────────────────
+// Desenele Dibalex sunt exporturi Creo cu textul vectorizat, deci PDF-ul nu dă
+// niciun caracter și e nevoie de AI Vision. DXF-ul, în schimb, păstrează textul
+// ca entități TEXT/MTEXT — material, tratament, rugozitate, clasa de toleranțe,
+// filete, ajustaje și toleranțele pe cote ies exact, gratis și determinist.
+// Verificat pe 5.340 de desene din arhiva Dibalex.
+function curataTextDXF(t) {
+  return String(t)
+    .replace(/\{\\Fgdt;n\}/g, "Ø")      // simbol diametru
+    .replace(/\{\\Fgdt;`\}/g, "±")      // simbol plus-minus
+    .replace(/\{\\Fgdt;~\}/g, "°")
+    .replace(/\\C\d+;/g, "")            // culoare
+    .replace(/\\H[\d.]+x?;/g, "")       // înălțime text
+    .replace(/\\P/g, " ")
+    .replace(/%%d/g, "°").replace(/%%c/g, "Ø").replace(/%%p/g, "±")
+    .replace(/\\S([^^]*)\^([^;]*);/g, "[$1/$2]")  // stivă de toleranțe
+    .replace(/\\[A-Za-z][^;]*;/g, "")
+    .trim();
+}
+
+function parseDXF(text) {
+  const L = String(text).split("\n").map(s => s.trim());
+  const texte = [];
+  for (let i = 0; i < L.length - 1; i++) {
+    if (L[i] !== "0") continue;
+    if (!["TEXT", "MTEXT", "ATTRIB"].includes(L[i + 1])) continue;
+    let j = i + 2;
+    while (j < L.length - 1 && L[j] !== "0") {
+      if ((L[j] === "1" || L[j] === "3") && L[j + 1]) texte.push(L[j + 1]);
+      j++;
+    }
+    i = j - 1;
+  }
+  const c = texte.map(curataTextDXF).filter(Boolean);
+  const raw = c.join(" | ");
+  const out = { raw, texte: c, sursa: "dxf" };
+
+  // material: codul apare ca atare în cartuș (St.37, C45, Wst.1.2379, 1.1730…)
+  out.material = c.find(x => /^(St\.?\s?\d+|C45|Wst\.|1\.\d{4}|AlMg|AlSi|RVS|Inox|S235|S355|42Cr|16Mn|11SMn)/i.test(x)) || null;
+  // tratament: textul brut e dat lui matchTratamente, care are deja aliasurile
+  out.tratament = c.find(x => /oxidiz|verzink|zwart|harden|gehärt|strahl|vernickel|elox|lackier|brüni|phosphat|nitri/i.test(x)) || null;
+
+  const rug = c.filter(x => /^(0\.4|0\.8|1\.6|3\.2|6\.3|12\.5)$/.test(x));
+  out.ra = rug[0] || null;                       // prima = rugozitatea generală din cartuș
+  out.raLocale = [...new Set(rug.slice(1))];
+
+  const mTol = raw.match(/2768-?\s*([a-zA-Z]{1,2})/);
+  out.tolClasa = mTol ? mTol[1][0].toLowerCase() : null;   // "mK" → "m"
+
+  // filete: M8, M10x1.5, cu multiplicator (4x)
+  const filete = {};
+  for (const x of c) {
+    const rx = /\bM\s?(\d{1,2})(?:[x×][\d.]+)?\s*(?:\((\d+)\s*x\)|)/g;
+    let m;
+    while ((m = rx.exec(x)) !== null) {
+      const tip = "M" + m[1];
+      filete[tip] = (filete[tip] || 0) + (parseInt(m[2], 10) || 1);
+    }
+  }
+  out.filete = Object.entries(filete).map(([tip, nr]) => ({ tip, nr }));
+  out.nrFilete = out.filete.reduce((s, f) => s + f.nr, 0);
+
+  // ajustaje ISO: 110 [+0.035/0] H7
+  const aj = new Set();
+  for (const x of c) {
+    const rx = /[\d.]+\s*\[[^\]]*\]\s*([A-Zjsk]{1,2}\d{1,2})\b/g;
+    let m; while ((m = rx.exec(x)) !== null) aj.add(m[1]);
+  }
+  out.ajustaje = [...aj];
+
+  // toleranțe pe cote: ±0.2 sau [+0.035/0]
+  const tol = [];
+  for (const x of c) {
+    let m;
+    const r1 = /±\s*([\d.]+)/g;
+    while ((m = r1.exec(x)) !== null) tol.push(parseFloat(m[1]));
+    const r2 = /\[\s*\+?([\d.]+)\s*\/\s*-?\s*([\d.]+)\s*\]/g;
+    while ((m = r2.exec(x)) !== null) tol.push(Math.max(parseFloat(m[1]), parseFloat(m[2])));
+  }
+  out.nrCoteTolerate = tol.length;
+  out.tolMin = tol.length ? Math.min(...tol.filter(v => v > 0)) : null;
+
+  let tes = 0;
+  for (const x of c) {
+    const rx = /[\d.]+\s*[x×]\s*45°\s*(?:\((\d+)\s*x\)|)/g;
+    let m; while ((m = rx.exec(x)) !== null) tes += parseInt(m[1], 10) || 1;
+  }
+  out.tesituri = tes;
+  out.nrDesen = (c.find(x => /^\d{4,6}$/.test(x)) || null);
+  return out;
+}
+
+// ─── STEP: geometria reală a piesei ──────────────────────────────────────────
+// STEP e text, deci numărul de fețe și tipurile de suprafețe se numără direct.
+// Numărul de fețe (ADVANCED_FACE) e cel mai bun indicator de complexitate găsit
+// pe 4.533 de modele: mediana 32, p90 85.
+// Gabaritul se ia din CARTESIAN_POINT, dar TĂIAT la percentile — unele fișiere
+// conțin puncte parazite care altfel umflă cutia de sute de ori.
+function parseSTEP(text) {
+  const s = String(text).replace(/\r?\n/g, "");
+  const nr = (k) => (s.match(new RegExp(k + "\\s*\\(", "g")) || []).length;
+  const out = {
+    sursa: "step",
+    fete:    nr("ADVANCED_FACE"),
+    cil:     nr("CYLINDRICAL_SURFACE"),
+    con:     nr("CONICAL_SURFACE"),
+    tor:     nr("TOROIDAL_SURFACE"),
+    spline:  nr("B_SPLINE_SURFACE"),
+    plan:    nr("PLANE"),
+    muchii:  nr("EDGE_CURVE"),
+  };
+  // Gabaritul se ia DOAR din vârfurile solidului (VERTEX_POINT), nu din toate
+  // punctele. Un STEP conține și origini de sisteme de coordonate și geometrie
+  // de construcție, uneori la mii de mm de piesă: luate în calcul, dădeau
+  // 10.723 mm pentru o piesă de 25 mm. Vârfurile aparțin corpului, deci sunt
+  // exacte. Dacă nu există, se cade înapoi pe toate punctele, tăiate la 2%.
+  const pct = new Map();
+  let m;
+  const rxDef = /#(\d+)\s*=\s*CARTESIAN_POINT\s*\(\s*'[^']*'\s*,\s*\(\s*(-?[\d.eE+]+)\s*,\s*(-?[\d.eE+]+)\s*,\s*(-?[\d.eE+]+)\s*\)/g;
+  while ((m = rxDef.exec(s)) !== null) {
+    const a = parseFloat(m[2]), b = parseFloat(m[3]), d = parseFloat(m[4]);
+    if (Number.isFinite(a) && Number.isFinite(b) && Number.isFinite(d)) pct.set(m[1], [a, b, d]);
+  }
+  const vids = new Set();
+  const rxV = /VERTEX_POINT\s*\(\s*'[^']*'\s*,\s*#(\d+)\s*\)/g;
+  while ((m = rxV.exec(s)) !== null) vids.add(m[1]);
+
+  let P = [...vids].map(id => pct.get(id)).filter(Boolean);
+  let taiere = 0;
+  if (P.length < 6) { P = [...pct.values()]; taiere = 0.02; }   // fallback
+  out.nVarfuri = vids.size;
+  out.nPuncte = pct.size;
+
+  // Pe o piesă cilindrică vârfurile stau doar pe cusătură, deci cutia iese
+  // subdimensionată cu până la √2 (Ø30 citit ca 21.2). Se adaugă și punctele
+  // extreme ale cercurilor: pentru un cerc de rază R cu axa u, extinderea pe
+  // axa i este R·√(1−uᵢ²).
+  if (taiere === 0) {
+    const dirs = new Map(), axes = new Map();
+    const rxD = /#(\d+)\s*=\s*DIRECTION\s*\(\s*'[^']*'\s*,\s*\(\s*(-?[\d.eE+]+)\s*,\s*(-?[\d.eE+]+)\s*,\s*(-?[\d.eE+]+)\s*\)/g;
+    while ((m = rxD.exec(s)) !== null) dirs.set(m[1], [parseFloat(m[2]), parseFloat(m[3]), parseFloat(m[4])]);
+    const rxA = /#(\d+)\s*=\s*AXIS2_PLACEMENT_3D\s*\(\s*'[^']*'\s*,\s*#(\d+)\s*,\s*#(\d+)/g;
+    while ((m = rxA.exec(s)) !== null) axes.set(m[1], [m[2], m[3]]);
+    const rxC = /#\d+\s*=\s*CIRCLE\s*\(\s*'[^']*'\s*,\s*#(\d+)\s*,\s*([\d.eE+]+)/g;
+    while ((m = rxC.exec(s)) !== null) {
+      const R = parseFloat(m[2]); const a = axes.get(m[1]);
+      if (!a || !Number.isFinite(R) || R <= 0) continue;
+      const c = pct.get(a[0]); let u = dirs.get(a[1]);
+      if (!c || !u) continue;
+      const nrm = Math.hypot(u[0], u[1], u[2]) || 1;
+      u = [u[0] / nrm, u[1] / nrm, u[2] / nrm];
+      const e = u.map(v => R * Math.sqrt(Math.max(0, 1 - v * v)));
+      P.push([c[0] - e[0], c[1] - e[1], c[2] - e[2]]);
+      P.push([c[0] + e[0], c[1] + e[1], c[2] + e[2]]);
+      if (R > (out.razaMax || 0)) out.razaMax = R;
+    }
+  }
+
+  if (P.length >= 4) {
+    const span = (k) => {
+      const t = P.map(p => p[k]).sort((a, b) => a - b);
+      const q = Math.max(0, Math.floor(t.length * taiere));
+      return t[t.length - 1 - q] - t[q];
+    };
+    const bb = [span(0), span(1), span(2)].map(v => Math.round(v * 100) / 100).sort((p, q) => q - p);
+    if (bb[0] > 0.1) {
+      out.bbox = bb;
+      out.volBrutCM3 = Math.round(bb[0] * bb[1] * bb[2] / 1000 * 10) / 10;
+      // Piesă de revoluție: două cote egale (diametrul) + a treia (lungimea).
+      // Care două sunt egale depinde de formă: la un ax (44×35×35) sunt ultimele
+      // două, la un disc (30×30×8) primele două. Se verifică ambele variante.
+      // Două cote egale nu sunt de ajuns: un bloc de 140×135×80 le are și el.
+      // Testul decisiv e fizic — o piesă strunjită are un CERC exterior cu raza
+      // egală cu jumătate din diametru. Un bloc cu alezaje are cercuri mult mai
+      // mici decât gabaritul.
+      const eg = (p, q) => Math.max(p, q) > 0 && Math.abs(p - q) / Math.max(p, q) < 0.06;
+      const cilindric = out.cil >= 2 && out.cil >= out.plan * 0.35;
+      const conturRotund = (d) => out.razaMax > 0 && Math.abs(out.razaMax * 2 - d) / d < 0.05;
+      if (cilindric && eg(bb[1], bb[2]) && conturRotund((bb[1] + bb[2]) / 2)) {
+        out.rotativa = true; out.dia = (bb[1] + bb[2]) / 2; out.lung = bb[0];   // ax
+      } else if (cilindric && eg(bb[0], bb[1]) && conturRotund((bb[0] + bb[1]) / 2)) {
+        out.rotativa = true; out.dia = (bb[0] + bb[1]) / 2; out.lung = bb[2];   // disc / bucșă
+      } else {
+        out.rotativa = false;
+      }
+    }
+  }
+  return out;
+}
+
+// Complexitatea derivată din numărul de fețe (calibrat pe arhiva Dibalex)
+function complexDinFete(nf) {
+  if (!nf || nf <= 0) return null;
+  if (nf <= 15) return "simplu";
+  if (nf <= 45) return "mediu";
+  if (nf <= 100) return "complex";
+  return "expert";
+}
+
+// ─── Suprascrie estimările cu faptele citite din DXF / STEP ──────────────────
+// Ce vine din PDF e ghicit de AI; ce vine din DXF și STEP e citit. Deci câștigă
+// CAD-ul, cu încredere mare, și se marchează sursa ca să se vadă în interfață.
+function aplicaCAD(reper, dxf, step, materiale, categorii) {
+  const r = { ...reper };
+  const conf = { ...(r._conf || {}) };
+  const surse = [];
+
+  if (dxf) {
+    surse.push("DXF");
+    if (dxf.material) {
+      const hit = matchMaterial(dxf.material, materiale);
+      if (hit) { r.matId = hit.mat.id; conf.matId = 0.96; }
+    }
+    const trat = matchTratamente(dxf.raw);
+    if (trat.length) { r.tratamente = trat; conf.tratamente = 0.95; }
+    if (dxf.ra) { r.ra = dxf.ra; conf.ra = 0.96; }
+    if (dxf.tolClasa && ["f","m","c","v"].includes(dxf.tolClasa)) {
+      r.tolClasa = dxf.tolClasa; conf.tolClasa = 0.96;
+    }
+    if (dxf.nrFilete > 0) {
+      r.nrGauri = dxf.nrFilete;
+      const top = [...dxf.filete].sort((a, b) => b.nr - a.nr)[0];
+      if (top) r.filetGauri = top.tip;
+      conf.nrGauri = 0.94; conf.filetGauri = 0.94;
+    }
+    if (dxf.ajustaje && dxf.ajustaje.length) { r.aleazjPrecis = true; conf.aleazjPrecis = 0.95; }
+    if (dxf.tolMin != null && dxf.tolMin <= 0.05) { r.tolerantaStr = true; conf.tolerantaStr = 0.92; }
+    r._dxf = {
+      nrCoteTolerate: dxf.nrCoteTolerate, tolMin: dxf.tolMin,
+      ajustaje: dxf.ajustaje, tesituri: dxf.tesituri, raLocale: dxf.raLocale,
+    };
+  }
+
+  if (step) {
+    surse.push("STEP");
+    const cx = complexDinFete(step.fete);
+    if (cx) { r.complexId = cx; conf.complexId = 0.85; }
+    if (step.bbox) {
+      const [a, b, c] = step.bbox;
+      if (step.rotativa && step.dia > 0) {
+        const cil = categorii.find(x => ["strung","strungCNC"].includes(x.tip));
+        if (cil && !["strung","strungCNC","combo"].includes((categorii.find(y=>y.id===r.catId)||{}).tip)) {
+          r.catId = cil.id; conf.catId = 0.80;
+        }
+        r.dBrut = Math.round(step.dia * 10) / 10;
+        r.lBrut = Math.round(step.lung * 10) / 10;
+        conf.dBrut = conf.lBrut = 0.95;
+      } else {
+        r.L = a; r.l = b; r.h = c;
+        conf.L = conf.l = conf.h = 0.95;
+      }
+    }
+    r._step = {
+      fete: step.fete, cil: step.cil, tor: step.tor, con: step.con,
+      spline: step.spline, muchii: step.muchii, bbox: step.bbox, rotativa: step.rotativa,
+    };
+  }
+
+  r._conf = conf;
+  r._surseCAD = surse;
+  return r;
+}
+
 function parseDrawingText(text) {
   const result = {
     dimensiuni: [],           // {valoare, toleranta, tip: "diam"|"linear"}
@@ -1387,6 +1934,20 @@ function parseDrawingText(text) {
 // ─── POTRIVIRE MATERIAL după nume sau alias (EN / DIN / AISI / RO) ───────────
 // Ex: "1.4301", "St 37 K", "AISI 4140", "X5CrNi18-10" → materialul corect
 // Returnează { mat, scor } sau null
+// ─── POTRIVIRE TRATAMENTE din text liber (cartuș desen) ─────────────────────
+// Ex: "ZWARTEN" → brunare | "verzinkt" → zincare | "gehärtet 58 HRC" → călire
+function matchTratamente(text) {
+  if (!text) return [];
+  const t = String(text).toLowerCase();
+  const gasite = [];
+  for (const tr of TRATAMENTE_DEF) {
+    const chei = [tr.name, ...(tr.alias || "").split(",")]
+      .map(x => x.trim().toLowerCase()).filter(x => x.length >= 4);
+    if (chei.some(k => t.includes(k))) gasite.push(tr.id);
+  }
+  return gasite;
+}
+
 function matchMaterial(text, materiale) {
   if (!text) return null;
   const t = String(text).toLowerCase().replace(/\s+/g, " ").trim();
@@ -1444,7 +2005,7 @@ function autoClassifyPiece(extracted, materiale, categorii, fileName) {
     dBrut: 0, lBrut: 0, L: 0, l: 0, h: 0,
     procIndep: 35,
     nrGauri: 0, filetGauri: "M8",
-    aleazjPrecis: false, tolerantaStr: false,
+    aleazjPrecis: false, tolerantaStr: false, tolClasa: "m", ra: "3.2", tratamente: [],
     matId: 1, qty: 1, numePiesa: "",
     confidence: conf,
   };
@@ -1562,6 +2123,10 @@ function autoClassifyPiece(extracted, materiale, categorii, fileName) {
     }
   }
 
+  // ─── TRATAMENTE detectate în textul brut al desenului ────────────────────
+  result.tratamente = matchTratamente(extracted.raw);
+  if (result.tratamente.length > 0) conf.tratamente = 0.70;
+
   // ─── CANTITATE ────────────────────────────────────────────────────────────
   if (extracted.cantitate && extracted.cantitate > 0 && extracted.cantitate < 10000) {
     result.qty = extracted.cantitate; conf.qty = 0.90;
@@ -1620,6 +2185,9 @@ function aiDataToClassification(ai, materiale, categorii, fileName) {
     procIndep: ai.procIndepartat || 35,
     nrGauri: 0, filetGauri: "M8",
     aleazjPrecis: !!ai.alezajPrecis,
+    tolClasa: ["f","m","c","v"].includes(ai.tolerantaGenerala) ? ai.tolerantaGenerala : "m",
+    ra: ["6.3","3.2","1.6","0.8","0.4"].includes(String(ai.rugozitate)) ? String(ai.rugozitate) : "3.2",
+    tratamente: matchTratamente([ai.tratament, ai.observatii].filter(Boolean).join(" ")),
     tolerantaStr: !!ai.tolerantaStransa,
     matId: 1, qty: ai.cantitate || 1,
     numePiesa: "",
@@ -1810,16 +2378,16 @@ function calcEstimare(f, categorii, materiale, tarife) {
 
   const isCilindric = ["strung","strungCNC","combo"].includes(cat.tip);
 
+  const dBrutN = Number(f.dBrut)||0, lBrutN = Number(f.lBrut)||0;
+  const Ln = Number(f.L)||0, ln = Number(f.l)||0, hn = Number(f.h)||0;
+
   if (isCilindric) {
     // Bară cilindrică: Ø_brut × L_brut
-    const dBrut = Number(f.dBrut)||0;
-    const lBrut = Number(f.lBrut)||0;
-    volBrutCM3 = (Math.PI * (dBrut/2)**2 * lBrut) / 1000;
+    volBrutCM3 = (Math.PI * (dBrutN/2)**2 * lBrutN) / 1000;
     volIndepCM3 = volBrutCM3 * procIndep;
     volFinCM3 = volBrutCM3 - volIndepCM3;
   } else {
     // Bloc paralelipipedic: L × l × h
-    const Ln = Number(f.L)||0, ln = Number(f.l)||0, hn = Number(f.h)||0;
     volBrutCM3 = (Ln * ln * hn) / 1000;
     volIndepCM3 = volBrutCM3 * procIndep;
     volFinCM3 = volBrutCM3 - volIndepCM3;
@@ -1829,52 +2397,230 @@ function calcEstimare(f, categorii, materiale, tarife) {
   const masaBrutKg = volBrutCM3 * mat.densitate / 1000;
   const masaFinKg  = volFinCM3 * mat.densitate / 1000;
 
-  // ─── TIMP DE PRELUCRARE ──────────────────────────────────────────────────
-  // timp = vol_îndepărtat × timp_baza_cat / MRR × complexitate
-  // timpBaza este în min/cm³ pentru material referință Al (MRR=1.0)
-  let timpPrelucrareMin = volIndepCM3 * cat.timpBaza * cat.complexitate * cpl.mult / mat.mrr;
-
-  // ─── OPERAȚII EXTRA (găuri filetate, alezaje, teșituri) ──────────────────
-  // Fiecare gaură filetată: găurit + filetat
+  // ─── PLAN DE OPERAȚII ────────────────────────────────────────────────────
+  // Timpul NU vine dintr-un singur coeficient, ci din operațiile care se execută
+  // efectiv, fiecare pe mașina ei, cu tariful ei. Constantele sunt calibrate pe
+  // două piese reale: STEUN (Ø90×65, S235) și o piesă de Ø350×123 din C45.
   const nrGauri    = Math.max(0, Number(f.nrGauri)||0);
-  const filetGauri = f.filetGauri || "M8"; // M6, M8, M10, M12
-  const timpPerGaura = { M5: 1.5, M6: 2.0, M8: 2.5, M10: 3.0, M12: 3.5, M14: 4.0, M16: 4.5 }[filetGauri] || 2.5;
-  const timpGauri = nrGauri * timpPerGaura;
+  const filetGauri = f.filetGauri || "M8";
 
-  // Alezaje precise (H7, h6, h7)
-  const timpAlezaj = f.aleazjPrecis ? 8 : 0;
+  // Factor de scară: rata de îndepărtare crește cu mărimea piesei.
+  // Plafonul limitează cât de „scumpă pe cm³" poate deveni o piesă mică. La 2.5
+  // se activa pentru jumătate din repere, iar modelul nu mai distingea deloc
+  // mărimea sub ~500 cm³ brut (o piesă de 3 cm³ și una de 100 cm³ primeau
+  // același factor). Calibrat pe 2.646 de repere Dibalex facturate 2021-2026.
+  const VOL_REF = 150, EXP_SCARA = 0.55, CAP_MARIME = 4;
+  const factorMarime = Math.min(CAP_MARIME, Math.max(0.05,
+    Math.pow(VOL_REF / Math.max(1, volIndepCM3), EXP_SCARA)));
 
-  // Toleranțe strânse - factor pe TIMP prelucrare
-  const factorToleranta = f.tolerantaStr ? 1.30 : 1.0;
-  timpPrelucrareMin *= factorToleranta;
+  // Clasa de toleranțe generale DIN ISO 2768-1
+  const TOL_CLASE = { f: 1.25, m: 1.0, c: 0.92, v: 0.88 };
+  const factorTolGen = TOL_CLASE[f.tolClasa || "m"] ?? 1.0;
+  const factorToleranta = (f.tolerantaStr ? 1.30 : 1.0) * factorTolGen;
 
-  // Setup categorie
-  const setupMin = cat.setup;
+  // Așchiabilitatea materialului, atenuată (nici o operație nu scalează 1:1 cu MRR)
+  const kMat = 0.5 + 0.5 * mat.mrr / 0.45;
 
-  // TIMP TOTAL = setup + prelucrare + găuri + alezaj
-  const timpMin = setupMin + timpPrelucrareMin + timpGauri + timpAlezaj;
+  // Suprafața piesei (pentru timpul de finisare)
+  const suprCM2 = isCilindric
+    ? (Math.PI * dBrutN * lBrutN + 2 * Math.PI * (dBrutN/2)**2) / 100
+    : 2 * (Ln*ln + Ln*hn + ln*hn) / 100;
+
+  // Repartiția degroșării între strung și freză
+  const cotaStrung = cat.tip === "combo" ? 0.85 : isCilindric ? 1 : 0;
+  const cotaFreza  = 1 - cotaStrung;
+
+  const RATA_TAIERE = 100;                                   // cm²/min, referință oțel
+  const COTA_FINISATA = 0.20;                                // ce fracțiune din suprafață se finisează
+  // MRR_FREZA calibrat pe 1.227 de timpi SIMULAȚI în PowerMill (suma traiectoriilor
+  // din proiectele reale), nu dedus din preț: la 0.125 prețul ieșea corect, dar
+  // timpul de mașină afișat era cu 64% peste simulare.
+  const MRR_STRUNG = 0.036, MRR_FREZA = 0.080;               // min/cm³, referință Al
+  // Timp neașchietor pe BUCATĂ: prindere, schimbări de sculă, debavurare, măsurare,
+  // manipulare. În datele Dibalex iese ~24 min/buc și NU scade cu cantitatea (deci
+  // nu e setup de lot). Aici intră doar partea care nu e deja în setup-ul categoriei.
+  const T_FIX_BUC = 6;
+  const RATA_FINIS = { "6.3":140, "3.2":90, "1.6":55, "0.8":30, "0.4":15 };
+  const T_GAURA = { M5:0.9, M6:1.0, M8:1.3, M10:1.6, M12:2.0, M14:2.4, M16:2.9 };
+  const raSel = f.ra || "3.2";
+
+  const operatii = [];
+  // Corecția venită din atelier: raportul median între timpul măsurat efectiv
+  // și cel estimat, importat din aplicația de pontaj. 1 = nimic importat încă.
+  // Aici e singurul loc unde datele reale intră în ofertare — restul rămâne
+  // predicție din geometrie.
+  const corectieTimp = Math.min(3, Math.max(0.4, Number(tarife?.corectieTimp) || 1));
+  const adaugaOp = (nume, masina, timpBucBrut, setup, detaliu) => {
+    const timpBuc = timpBucBrut * corectieTimp;
+    if (timpBuc <= 0 && setup <= 0) return;
+    operatii.push({ nume, masina, timpBuc, setup, detaliu,
+      tarif: tarife[{ fierastrau:"debitare", strung:"strungCNC", freza:"frezare3", control:"control" }[masina]]
+             ?? (masina === "control" ? 30 : masina === "fierastrau" ? 25 : 45) });
+  };
+
+  if (isCilindric && dBrutN > 0) {
+    const arieCM2 = Math.PI * (dBrutN/2)**2 / 100;
+    adaugaOp("Debitare bară", "fierastrau",
+      arieCM2 / (RATA_TAIERE * mat.mrr / 0.45) + 0.8, 3,
+      `Ø${dBrutN} · ${arieCM2.toFixed(0)} cm² secțiune`);
+  }
+  // ── TIMP DIN MODELUL 3D ───────────────────────────────────────────────────
+  // Când există STEP, timpul nu se mai deduce din volumul îndepărtat (un procent
+  // pe care nimeni nu-l știe la ofertare), ci din geometria efectivă. Calibrat pe
+  // 1.875 de timpi SIMULAȚI în PowerMill: pe datele de test dă 0,96× și 49%
+  // eroare mediană, față de 1,19× și 60% pentru formula pe volum.
+  // Ponderile spun ceva despre meserie: numărul de suprafețe plane cântărește
+  // de două ori mai mult decât volumul. Timpul vine din câte suprafețe trebuie
+  // atinse, nu din cât material se dă jos.
+  const st3d = f._step;
+  const areSTEP = !!(st3d && st3d.bbox && st3d.fete > 0 && (st3d.plan > 0 || st3d.cil > 0));
+  let timpModel3D = 0;
+  if (areSTEP) {
+    const [Lmax, , Hmin] = st3d.bbox;
+    const Vbb = Math.max(0.05, Lmax * st3d.bbox[1] * Math.max(0.1, Hmin) / 1000);
+    timpModel3D = 0.4573
+      * Math.pow(Vbb, 0.3790)
+      * Math.pow(1 + (st3d.plan || 0), 0.6705)
+      * Math.pow(1 + (st3d.cil  || 0), 0.3087)
+      * Math.pow(Math.max(1, Lmax), -0.2846)
+      * Math.pow(Math.max(1, Lmax / Math.max(0.1, Hmin)), 0.0856)
+      * (0.45 / mat.mrr)            // calibrat pe oțel; se scalează cu așchiabilitatea
+      * factorToleranta * cpl.mult;
+  }
+
+  if (areSTEP) {
+    // Timpul din PowerMill include degroșare, finisare ȘI găurire, deci aici e o
+    // singură operație — altfel s-ar număra de două ori.
+    adaugaOp("Prelucrare (din model 3D)", isCilindric ? "strung" : "freza",
+      timpModel3D, cat.setup,
+      `${st3d.plan||0} suprafețe plane · ${st3d.cil||0} cilindrice · ${st3d.fete} fețe`);
+  } else {
+  if (cotaStrung > 0) {
+    adaugaOp("Strunjire degroșare", "strung",
+      volIndepCM3 * cotaStrung * MRR_STRUNG * cat.complexitate * cpl.mult / mat.mrr * factorMarime * factorToleranta,
+      cat.setup * (cotaFreza > 0 ? 0.55 : 1),
+      `${(volIndepCM3*cotaStrung).toFixed(0)} cm³ îndepărtat`);
+  }
+  if (cotaFreza > 0) {
+    adaugaOp("Frezare degroșare", "freza",
+      volIndepCM3 * cotaFreza * MRR_FREZA * cat.complexitate * cpl.mult / mat.mrr * factorMarime * factorToleranta,
+      cat.setup * (cotaStrung > 0 ? 0.45 : 1),
+      `${(volIndepCM3*cotaFreza).toFixed(0)} cm³ îndepărtat`);
+  }
+  adaugaOp(`Finisare Ra ${raSel}`, isCilindric ? "strung" : "freza",
+    suprCM2 * COTA_FINISATA / ((RATA_FINIS[raSel] ?? 90) * kMat) * factorTolGen, 2,
+    `${(suprCM2*COTA_FINISATA).toFixed(0)} cm² suprafață funcțională`);
+  if (nrGauri > 0) {
+    adaugaOp(`Găurire + filetare ${nrGauri}× ${filetGauri}`, "freza",
+      nrGauri * (T_GAURA[filetGauri] ?? 1.3) / kMat, 5, null);
+  }
+  }
+  if (f.aleazjPrecis) {
+    adaugaOp("Alezaj precis (H7/h7)", isCilindric ? "strung" : "freza", 4, 3, null);
+  }
+  adaugaOp("Prindere, debavurare, manipulare", isCilindric ? "strung" : "freza",
+    T_FIX_BUC, 0, "timp pe bucată, independent de mărime și de lot");
+  adaugaOp("Control dimensional", "control",
+    0.8 + (f.tolClasa === "f" ? 1.5 : 0) + (f.aleazjPrecis ? 1 : 0), 2, null);
+
+  // ─── AGREGARE TIMPI ȘI COST MANOPERĂ ────────────────────────────────────
+  const setupMin           = operatii.reduce((s,o) => s + o.setup, 0);
+  const setupPerBuc        = setupMin / qtyn;
+  const timpPrelucrareMin  = operatii.reduce((s,o) => s + o.timpBuc, 0);
+  const timpMin            = setupPerBuc + timpPrelucrareMin;
+  const timpPrimaBuc       = setupMin + timpPrelucrareMin;
+  const timpLotMin         = setupMin + timpPrelucrareMin * qtyn;
+
+  // Costul se calculează pe fiecare operație, cu tariful mașinii ei
+  const costMano = operatii.reduce((s,o) => s + ((o.timpBuc + o.setup/qtyn) / 60) * o.tarif, 0);
+  // Tarif mediu ponderat (informativ)
+  const tarif = timpMin > 0 ? (costMano / timpMin) * 60 : 0;
+
+  // Compatibilitate cu afișările existente
+  const timpGauri  = operatii.find(o => o.nume.startsWith("Găurire"))?.timpBuc ?? 0;
+  const timpAlezaj = operatii.find(o => o.nume.startsWith("Alezaj"))?.timpBuc ?? 0;
+  const factorRa   = 1;
 
   // ─── COSTURI ─────────────────────────────────────────────────────────────
-  const tarif = cat.tip === "strung" ? tarife.strungConv
-              : cat.tip === "strungCNC" || cat.tip === "combo" ? tarife.strungCNC
-              : tarife.frezare3;
-  const costMano = (timpMin / 60) * tarif;
-
   // Material: client plătește bară brută × factor risipă mic (5-10% pentru pierderi reale)
   const factorRisipa = isCilindric ? 1.10 : 1.15;
   const costMat = masaBrutKg * mat.pret * factorRisipa;
 
-  const pretBaza  = costMano + costMat;
-  const pretBuc   = pretBaza * (1 + tarife.marja / 100);
+  // ─── TRATAMENTE ULTERIOARE ───────────────────────────────────────────────
+  // Se facturează la kg pe masa piesei FINITE, cu minim pe lot.
+  // Minimul se împarte la cantitate (e o taxă pe comandă, nu pe bucată).
+  const tratSel = Array.isArray(f.tratamente) ? f.tratamente : [];
+  // Minimul furnizorului e o taxă pe TRANSPORT, nu pe reper: când trimiți 8 repere
+  // din aceeași ofertă la brunat, plătești un singur minim, nu opt. f.pozLot spune
+  // câte poziții din ofertă împart acel minim (1 = reper singur, comportamentul vechi).
+  // Fără asta, la piese sub 50 cm³ minimul depășea manopera în 89% din cazuri.
+  const pozLot = Math.max(1, Number(f.pozLot) || 1);
+  const detaliiTrat = tratSel.map(id => {
+    const tr = TRATAMENTE_DEF.find(t => t.id === id);
+    if (!tr) return null;
+    const minCota = tr.minLot / pozLot;
+    const brutLot = masaFinKg * qtyn * tr.pretKg;
+    const costLot = Math.max(minCota, brutLot);
+    return {
+      id: tr.id, name: tr.name,
+      costLot,
+      costBuc: costLot / qtyn,
+      subMinim: brutLot < minCota,     // se aplică (cota din) minimul de comandă
+      minLot: minCota,
+      minLotIntreg: tr.minLot,
+      pozLot,
+    };
+  }).filter(Boolean);
+  const costTratBuc = detaliiTrat.reduce((s, t) => s + t.costBuc, 0);
+
+  // ─── SCHEMA DE CALCUL ────────────────────────────────────────────────────
+  //   cost fabricație (manoperă + material + tratamente)
+  //   + regie %        → costuri indirecte: chirie, utilități, scule, administrativ
+  //   = cost prim      → pragul sub care lucrezi în pierdere
+  //   + profit %       → câștigul efectiv
+  //   − discount %     → concesie comercială
+  //   = preț de ofertă
+  const costFabricatie = costMano + costMat + costTratBuc;
+
+  // Compatibilitate: ofertele/setările vechi au doar "marja"
+  const pctRegie    = tarife.regie    != null ? tarife.regie    : 0;
+  const pctProfit   = tarife.profit   != null ? tarife.profit
+                    : (tarife.marja != null ? tarife.marja : 30);
+  const pctDiscount = tarife.discount != null ? tarife.discount : 0;
+
+  const valRegie    = costFabricatie * pctRegie / 100;
+  const costPrim    = costFabricatie + valRegie;
+  const valProfit   = costPrim * pctProfit / 100;
+  const pretListat  = costPrim + valProfit;
+  const valDiscount = pretListat * pctDiscount / 100;
+
+  const pretBaza  = costFabricatie;          // păstrat pentru compatibilitate
+  const pretBuc   = pretListat - valDiscount;
   const pretTotal = pretBuc * qtyn;
+
+  // ─── TERMEN DE LIVRARE (zile lucrătoare) ─────────────────────────────────
+  const capOreZi   = tarife.capacitateOreZi || 7;
+  const zileMat    = tarife.zileMaterial != null ? tarife.zileMaterial : 5;
+  const zileTampon = tarife.zileTampon   != null ? tarife.zileTampon   : 2;
+  const zileMasina = Math.ceil((timpLotMin / 60) / capOreZi);
+  const zileTrat   = tratSel.reduce((s, id) => {
+    const tr = TRATAMENTE_DEF.find(t => t.id === id);
+    return s + (tr?.leadZile || 0);
+  }, 0);
+  const termenZile = zileMat + zileMasina + zileTrat + zileTampon;
 
   return {
     volBrutCM3, volFinCM3, volIndepCM3,
     masaBrutKg, masaFinKg,
-    timpPrelucrareMin, timpGauri, timpAlezaj, setupMin, timpMin,
+    timpPrelucrareMin, timpGauri, timpAlezaj, setupMin, setupPerBuc, timpMin,
+    timpPrimaBuc, timpLotMin, factorRa, factorTolGen, factorMarime, operatii, suprCM2,
+    rataEfectiva: timpPrelucrareMin > 0 ? volIndepCM3 / timpPrelucrareMin : 0,
     procIndep: procIndep * 100,
-    tarif, costMano, costMat, factorRisipa,
+    tarif, costMano, costMat, factorRisipa, costTratBuc, detaliiTrat,
     pretBaza, pretBuc, pretTotal, qtyn,
+    costFabricatie, valRegie, costPrim, valProfit, pretListat, valDiscount,
+    termenZile, zileMat, zileMasina, zileTrat, zileTampon,
+    pctRegie, pctProfit, pctDiscount,
     isCilindric,
     cat, mat, cpl,
   };
@@ -2006,6 +2752,7 @@ function TabOfertare({ oferte, setOferte, clienti, materiale, setMateriale, cate
                   <td style={{ padding:"10px 14px" }}>
                     <div style={{ display:"flex", gap:5 }}>
                       <button className="btn" onClick={()=>setEditOferta(o)} style={{ background:T.border, color:T.textMuted, padding:"5px 9px", borderRadius:5, fontSize:11 }}>✎</button>
+                      <button className="btn" onClick={()=>generateOfertaPDF(o, clienti, categorii, materiale, tarife)} title="Generează ofertă PDF" style={{ background:`${T.purple}18`, color:T.purple, padding:"5px 9px", borderRadius:5, fontSize:11, border:`1px solid ${T.purple}30` }}>PDF</button>
                       {!isMulti && o.status!=="acceptata" && <button className="btn" onClick={()=>convertToComanda(o)} title="Convertește în comandă" style={{ background:"rgba(16,185,129,.1)", color:T.success, padding:"5px 9px", borderRadius:5, fontSize:11, border:"1px solid rgba(16,185,129,.2)" }}>→ CMD</button>}
                       <button className="btn" onClick={()=>{ if(confirm("Ștergi oferta?")){ setOferte(p=>p.filter(x=>x.id!==o.id)); showToast("Ofertă ștearsă"); }}} style={{ background:"rgba(239,68,68,.1)", color:T.danger, padding:"5px 9px", borderRadius:5, fontSize:11 }}>✕</button>
                     </div>
@@ -2026,24 +2773,61 @@ function SubOfertaMulti({ oferta, clienti, materiale, categorii, tarife, T, onSa
   const [f, setF] = useState(oferta || {
     clientId: clienti[0]?.id || 1,
     titluOferta: "",
+    nrCerere: "",              // numărul cererii clientului
+    valabilitate: 30,          // zile
+    termenPlata: "30 zile de la factură",
+    incoterm: "EXW Iași",
+    metodaLivrare: "Curier / expediție",
+    textIntro: "",
+    textFinal: "",
+    liniiExtra: [],            // poziții libere: transport, SDV, ambalaj special
+    tvaMod: "auto",            // auto | ro19 | scutit
     repere: [],         // [{ id, numePiesa, catId, matId, complexId, dBrut, lBrut, L, l, h, qty, procIndep, nrGauri, filetGauri, aleazjPrecis, tolerantaStr, overridePret, obs, atasament, confidence, est }]
     obs: "",
   });
   const [processing, setProcessing] = useState(null); // {current, total, msg, pct}
   const [editReper, setEditReper] = useState(null);
 
-  // Procesează un PDF: extrage + clasifică + calculează preț
-  const processOneFile = async (file, idx, total) => {
-    setProcessing({ current: idx+1, total, msg: `${file.name}: pregătire…`, pct: 5 });
-    const onProg = (p) => setProcessing({ current: idx+1, total, msg: `${file.name}: ${p.msg}`, pct: p.pct });
+  // Procesează un reper: PDF + (opțional) DXF și STEP ale aceleiași piese.
+  // Ordinea e dictată de cost și de încredere: DXF și STEP sunt text, se citesc
+  // local, instantaneu și gratis, iar ce scrie în ele e CITIT, nu ghicit. AI
+  // Vision pe PDF costă și poate greși, deci se cheamă doar dacă CAD-ul nu
+  // acoperă deja tot ce trebuie (material + geometrie).
+  const processOneFile = async (grup, idx, total) => {
+    const file = grup.pdf || grup.dxf || grup.step;
+    const nume = (file.name || "reper").replace(/\.[^.]+$/, "");
+    setProcessing({ current: idx+1, total, msg: `${nume}: pregătire…`, pct: 5 });
+    const onProg = (p) => setProcessing({ current: idx+1, total, msg: `${nume}: ${p.msg}`, pct: p.pct });
+
+    // PAS 0: citește CAD-ul, dacă există
+    let dxf = null, step = null, cadErr = null;
+    try {
+      if (grup.dxf) {
+        onProg({ msg: "citesc DXF…", pct: 10 });
+        dxf = parseDXF(await grup.dxf.text());
+      }
+      if (grup.step) {
+        onProg({ msg: "citesc STEP…", pct: 18 });
+        step = parseSTEP(await grup.step.text());
+      }
+    } catch (e) { cadErr = e.message || String(e); console.warn("CAD parse:", e); }
+
+    const cadComplet = !!(dxf && dxf.material && step && step.bbox);
 
     let extracted;
     let usedMethod = "ai";
     let aiError = null;
 
-    // PAS 1: Încearcă AI Vision (Claude)
+    // PAS 1: AI Vision — doar dacă CAD-ul nu acoperă deja material + geometrie
+    if (cadComplet || !grup.pdf) {
+      extracted = { dimensiuni: [], filete: [], material: dxf?.material || null,
+                    cantitate: null, denumire: null, nrDesen: dxf?.nrDesen || null,
+                    toleranteStranse: false, raw: dxf?.raw || "", method: "cad" };
+      usedMethod = "cad";
+      onProg({ msg: "din CAD, fără AI", pct: 60 });
+    } else {
     try {
-      extracted = await extractWithAI(file, onProg);
+      extracted = await extractWithAI(grup.pdf, onProg);
       extracted.method = "ai";
     } catch (err) {
       aiError = err.message || String(err);
@@ -2052,7 +2836,7 @@ function SubOfertaMulti({ oferta, clienti, materiale, categorii, tarife, T, onSa
       // PAS 2: Fallback la OCR + parsing regex
       try {
         onProg({ stage: "fallback", msg: "AI eșuat, încerc OCR…", pct: 10 });
-        const { text, method } = await extractFromPDF(file, onProg);
+        const { text, method } = await extractFromPDF(grup.pdf, onProg);
         extracted = parseDrawingText(text);
         extracted.method = method;
         usedMethod = "fallback";
@@ -2061,6 +2845,7 @@ function SubOfertaMulti({ oferta, clienti, materiale, categorii, tarife, T, onSa
         extracted = { dimensiuni: [], filete: [], material: null, cantitate: null, denumire: null, nrDesen: null, toleranteStranse: false, raw: "", method: "none" };
         usedMethod = "none";
       }
+    }
     }
 
     // Auto-clasificare (sau folosește direct datele AI dacă există)
@@ -2072,6 +2857,8 @@ function SubOfertaMulti({ oferta, clienti, materiale, categorii, tarife, T, onSa
       // Fallback - folosim clasificarea bazată pe regex
       cls = autoClassifyPiece(extracted, materiale, categorii, file.name);
     }
+    // CAD-ul bate estimarea: ce e citit din DXF/STEP suprascrie ce a ghicit AI-ul
+    if (dxf || step) cls = aplicaCAD(cls, dxf, step, materiale, categorii);
 
     // Citește atașamentul ca base64 pentru salvare
     let atasament = null;
@@ -2089,14 +2876,15 @@ function SubOfertaMulti({ oferta, clienti, materiale, categorii, tarife, T, onSa
     // Construiește reperul
     const reper = {
       id: uid(),
-      numePiesa: cls.numePiesa || file.name.replace(/\.pdf$/i, ""),
+      numePiesa: cls.numePiesa || nume,
       ...cls,
       obs: extracted.aiData?.observatii || "",
       overridePret: null,
       atasament,
-      _extractionMethod: extracted.method,
+      _extractionMethod: usedMethod === "cad" ? "cad" : extracted.method,
       _aiMeta: extracted.meta,
       _aiError: aiError,
+      _cadErr: cadErr,
     };
     // Calculează prețul
     const est = calcEstimare(reper, categorii, materiale, tarife);
@@ -2110,45 +2898,77 @@ function SubOfertaMulti({ oferta, clienti, materiale, categorii, tarife, T, onSa
     return reper;
   };
 
+  // Grupează fișierele pe reper: 98350-A.pdf + 98350-A.dxf + 98350-A.step sunt
+  // aceeași piesă. Se poate încărca oricare combinație — doar PDF (ca înainte),
+  // doar CAD, sau toate trei. Cu DXF + STEP nu se mai cheamă AI Vision deloc.
   const handleFiles = async (fileList) => {
-    const pdfs = Array.from(fileList).filter(f => f.name.toLowerCase().endsWith(".pdf"));
-    if (pdfs.length === 0) { alert("Selectați fișiere PDF"); return; }
-    setProcessing({ current: 0, total: pdfs.length, msg: "Start procesare…", pct: 0 });
+    const toate = Array.from(fileList);
+    const grupuri = new Map();
+    for (const f of toate) {
+      const ext = (f.name.split(".").pop() || "").toLowerCase();
+      const cheie = f.name.replace(/\.[^.]+$/, "").toLowerCase().trim();
+      if (!["pdf", "dxf", "step", "stp"].includes(ext)) continue;
+      if (!grupuri.has(cheie)) grupuri.set(cheie, {});
+      const g = grupuri.get(cheie);
+      if (ext === "pdf") g.pdf = f;
+      else if (ext === "dxf") g.dxf = f;
+      else g.step = f;
+    }
+    const lista = [...grupuri.values()];
+    if (lista.length === 0) { alert("Selectați fișiere PDF, DXF sau STEP"); return; }
+    setProcessing({ current: 0, total: lista.length, msg: "Start procesare…", pct: 0 });
 
     const noi = [];
-    for (let i = 0; i < pdfs.length; i++) {
+    for (let i = 0; i < lista.length; i++) {
       try {
-        const r = await processOneFile(pdfs[i], i, pdfs.length);
+        const r = await processOneFile(lista[i], i, lista.length);
         noi.push(r);
       } catch (err) {
-        console.error(`Eroare la ${pdfs[i].name}:`, err);
+        const g = lista[i];
+        console.error(`Eroare la ${(g.pdf||g.dxf||g.step)?.name}:`, err);
       }
     }
-    setF(p => ({ ...p, repere: [...p.repere, ...noi] }));
+    setF(p => ({ ...p, repere: recalcOferta([...p.repere, ...noi]) }));
     setProcessing(null);
+  };
+
+  // Recalculează ÎNTREAGA ofertă. Minimul de lot al unui tratament e o taxă pe
+  // transport: reperele care merg la același tratament pleacă împreună și împart
+  // un singur minim. Deci prețul unui reper depinde de ce altceva mai e în ofertă,
+  // iar la fiecare adăugare/ștergere/editare trebuie recalculat tot.
+  const recalcOferta = (repere) => {
+    const nPerTrat = {};
+    repere.forEach(r => (r.tratamente || []).forEach(id => { nPerTrat[id] = (nPerTrat[id] || 0) + 1; }));
+    return repere.map(r => {
+      const trats = r.tratamente || [];
+      // conservator: cota se ia după tratamentul cel mai puțin răspândit din reper
+      const pozLot = trats.length ? Math.min(...trats.map(id => nPerTrat[id] || 1)) : 1;
+      const est = calcEstimare({ ...r, pozLot }, categorii, materiale, tarife);
+      const pb = r.overridePret != null ? r.overridePret : (est?.pretBuc || 0);
+      return { ...r, pozLot, pretBuc: pb, pretTotal: pb * (r.qty || 1),
+        timpMin: est?.timpMin, material: est?.mat?.name, categorie: est?.cat?.name };
+    });
   };
 
   const removeReper = (id) => {
     if (!confirm("Ștergi reperul?")) return;
-    setF(p => ({ ...p, repere: p.repere.filter(r => r.id !== id) }));
+    setF(p => ({ ...p, repere: recalcOferta(p.repere.filter(r => r.id !== id)) }));
   };
 
   // Recalculează prețul pentru un reper după modificare
   const saveReper = (modifiedReper) => {
-    const est = calcEstimare(modifiedReper, categorii, materiale, tarife);
-    const updated = {
-      ...modifiedReper,
-      pretBuc: modifiedReper.overridePret != null ? modifiedReper.overridePret : (est?.pretBuc || 0),
-      pretTotal: (modifiedReper.overridePret != null ? modifiedReper.overridePret : (est?.pretBuc || 0)) * (modifiedReper.qty || 1),
-      timpMin: est?.timpMin,
-      material: est?.mat?.name,
-      categorie: est?.cat?.name,
-    };
-    setF(p => ({ ...p, repere: p.repere.map(r => r.id === updated.id ? updated : r) }));
+    setF(p => ({ ...p, repere: recalcOferta(
+      p.repere.map(r => r.id === modifiedReper.id ? modifiedReper : r)) }));
     setEditReper(null);
   };
 
-  const totalGeneral = f.repere.reduce((s,r) => s + (r.pretTotal || 0), 0);
+  const totalGeneral = f.repere.reduce((s,r) => s + (r.pretTotal || 0), 0)
+    + (f.liniiExtra || []).reduce((s,l) => s + (Number(l.val) || 0), 0);
+  // Termenul ofertei = cel mai lung termen dintre repere (se lucrează în paralel)
+  const termenMax = f.repere.reduce((m, r) => {
+    const e = calcEstimare(r, categorii, materiale, tarife);
+    return Math.max(m, e?.termenZile || 0);
+  }, 0);
   const totalBuc = f.repere.reduce((s,r) => s + (r.qty || 1), 0);
 
   const save = () => {
@@ -2187,7 +3007,7 @@ function SubOfertaMulti({ oferta, clienti, materiale, categorii, tarife, T, onSa
           </div>
           <label className="btn" style={{ background:T.purple, color:"#fff", padding:"10px 18px", borderRadius:7, fontSize:13, fontWeight:600, cursor: processing ? "wait" : "pointer", opacity: processing ? 0.6 : 1 }}>
             {processing ? "Se procesează…" : "📄 Selectează PDF-uri"}
-            <input type="file" accept=".pdf" multiple disabled={!!processing} onChange={e => handleFiles(e.target.files)} style={{ display:"none" }} />
+            <input type="file" accept=".pdf,.dxf,.step,.stp" multiple disabled={!!processing} onChange={e => handleFiles(e.target.files)} style={{ display:"none" }} />
           </label>
         </div>
 
@@ -2209,7 +3029,10 @@ function SubOfertaMulti({ oferta, clienti, materiale, categorii, tarife, T, onSa
         <div style={{ display:"flex", justifyContent:"space-between", alignItems:"center", padding:"14px 20px", background:`${T.success}10`, border:`1px solid ${T.success}40`, borderRadius:8 }}>
           <div>
             <div style={{ fontSize:11, color:T.textDim, letterSpacing:".5px", fontWeight:600 }}>TOTAL OFERTĂ</div>
-            <div style={{ fontSize:11, color:T.textFaint, marginTop:2 }}>{f.repere.length} repere · {totalBuc} buc</div>
+            <div style={{ fontSize:11, color:T.textFaint, marginTop:2 }}>
+              {f.repere.length} repere · {totalBuc} buc
+              {termenMax > 0 && <> · termen ~{termenMax} zile lucr.</>}
+            </div>
           </div>
           <div style={{ fontSize:26, fontWeight:800, color:T.success, letterSpacing:"-.02em" }}>{fmtE(totalGeneral)}</div>
         </div>
@@ -2239,6 +3062,11 @@ function SubOfertaMulti({ oferta, clienti, materiale, categorii, tarife, T, onSa
                       {mat?.name} · {r.qty} buc · {Math.round(r.timpMin||0)} min/buc
                       {r.nrGauri > 0 && ` · ${r.nrGauri}× ${r.filetGauri}`}
                       {r.aleazjPrecis && " · H7"}
+                      {Array.isArray(r.tratamente) && r.tratamente.length > 0 && (
+                        <span style={{ color:T.warning }}>
+                          {" · "}{r.tratamente.map(id => TRATAMENTE_DEF.find(t=>t.id===id)?.name).filter(Boolean).join(", ")}
+                        </span>
+                      )}
                     </div>
                   </div>
                   <div style={{ textAlign:"right", minWidth:120 }}>
@@ -2262,17 +3090,20 @@ function SubOfertaMulti({ oferta, clienti, materiale, categorii, tarife, T, onSa
         </div>
       )}
 
-      {/* OBSERVAȚII OFERTĂ */}
+      {/* CONDIȚII COMERCIALE + POZIȚII LIBERE */}
       {f.repere.length > 0 && (
-        <div className="card" style={{ padding:16 }}>
-          <Lbl T={T}>Observații generale ofertă</Lbl>
-          <textarea className="inp" rows={2} value={f.obs} onChange={e=>setF(p=>({...p,obs:e.target.value}))} placeholder="ex: Termen livrare 6 săptămâni, transport FCA…" style={{ resize:"vertical", fontFamily:"inherit" }} />
-        </div>
+        <CondCometciale f={f} setF={setF} clienti={clienti} T={T} />
       )}
 
       <div style={{ display:"flex", justifyContent:"flex-end", gap:10 }}>
         <button className="btn" onClick={onClose} style={{ background:T.border, color:T.textMuted, padding:"10px 18px", borderRadius:7, fontSize:13 }}>Anulează</button>
-        <button className="btn" onClick={save} disabled={f.repere.length === 0} style={{ background:T.repere?.length === 0 ? T.border : T.accentHover, color:"#fff", padding:"10px 22px", borderRadius:7, fontSize:13, fontWeight:600, opacity: f.repere.length === 0 ? 0.5 : 1 }}>
+        {f.repere.length > 0 && (
+          <button className="btn" onClick={()=>generateOfertaPDF({ ...f, nr: oferta?.nr || "DRAFT", data: oferta?.data }, clienti, categorii, materiale, tarife)}
+            style={{ background:`${T.purple}18`, color:T.purple, padding:"10px 18px", borderRadius:7, fontSize:13, fontWeight:600, border:`1px solid ${T.purple}40` }}>
+            Previzualizare PDF
+          </button>
+        )}
+        <button className="btn" onClick={save} disabled={f.repere.length === 0} style={{ background: f.repere.length === 0 ? T.border : T.accentHover, color:"#fff", padding:"10px 22px", borderRadius:7, fontSize:13, fontWeight:600, opacity: f.repere.length === 0 ? 0.5 : 1 }}>
           ✓ Salvează oferta ({fmtE(totalGeneral)})
         </button>
       </div>
@@ -2350,6 +3181,26 @@ function SubReperEdit({ reper, clienti, materiale, categorii, tarife, T, onSave,
             </label>
           </div>
 
+          <div className="grid-2-cols">
+            <div><Lbl T={T}>Toleranțe generale (DIN ISO 2768-1)</Lbl>
+              <select className="inp" value={f.tolClasa || "m"} onChange={e=>s("tolClasa",e.target.value)}>
+                <option value="f">f — fine</option>
+                <option value="m">m — middle (uzual)</option>
+                <option value="c">c — coarse</option>
+                <option value="v">v — very coarse</option>
+              </select>
+            </div>
+            <div><Lbl T={T}>Rugozitate (Ra)</Lbl>
+              <select className="inp" value={f.ra || "3.2"} onChange={e=>s("ra",e.target.value)}>
+                {["6.3","3.2","1.6","0.8","0.4"].map(v=><option key={v} value={v}>Ra {v}</option>)}
+              </select>
+            </div>
+          </div>
+
+          <div><Lbl T={T}>Tratamente ulterioare</Lbl>
+            <TratamenteSelect valoare={f.tratamente||[]} onChange={v=>s("tratamente",v)} est={est} T={T} />
+          </div>
+
           <div><Lbl T={T}>Observații reper</Lbl><textarea className="inp" rows={2} value={f.obs} onChange={e=>s("obs",e.target.value)} style={{ resize:"vertical", fontFamily:"inherit" }} /></div>
         </div>
 
@@ -2362,7 +3213,7 @@ function SubReperEdit({ reper, clienti, materiale, categorii, tarife, T, onSave,
                 <Row label="Timp total" val={`${Math.round(est.timpMin)} min`} highlight T={T} />
                 <Row label="Cost manoperă" val={fmtE(est.costMano)} T={T} />
                 <Row label="Cost material" val={fmtE(est.costMat)} T={T} />
-                <Row label={`Marjă ${tarife.marja}%`} val={fmtE(est.pretBaza * tarife.marja/100)} T={T} />
+                <Row label={`Regie ${est.pctRegie}% + profit ${est.pctProfit}%`} val={fmtE(est.valRegie + est.valProfit)} T={T} />
               </div>
               <div style={{ height:1, background:T.border, margin:"12px -18px" }} />
               <div style={{ display:"flex", justifyContent:"space-between", alignItems:"center" }}>
@@ -2375,6 +3226,10 @@ function SubReperEdit({ reper, clienti, materiale, categorii, tarife, T, onSave,
               </div>
             </> : <div style={{ fontSize:12, color:T.textDim, textAlign:"center", padding:"20px 0" }}>Introduceți dimensiuni</div>}
           </div>
+
+          {est && est.volBrutCM3 > 0 && (
+            <ScaraPret f={f} categorii={categorii} materiale={materiale} tarife={tarife} T={T} />
+          )}
 
           <div className="card" style={{ padding:14 }}>
             <Lbl T={T}>Ajustare manuală preț/buc</Lbl>
@@ -2417,6 +3272,9 @@ function SubOfertaNou({ oferta, clienti, materiale, categorii, tarife, onSave, o
     filetGauri: "M8",
     aleazjPrecis: false,
     tolerantaStr: false,
+    tolClasa: "m",
+    ra: "3.2",
+    tratamente: [],
     // General
     qty: 1,
     obs: "",
@@ -2429,8 +3287,28 @@ function SubOfertaNou({ oferta, clienti, materiale, categorii, tarife, onSave, o
   const [extracting, setExtracting] = useState(null); // null | {msg, pct}
   const [extracted, setExtracted] = useState(null);   // rezultatul parsat
 
+  // DXF și STEP se citesc local și se aplică direct în formular — nu trec prin
+  // ecranul de confirmare, pentru că sunt date citite, nu propuneri.
+  const handleCAD = async (fileList) => {
+    const fisiere = Array.from(fileList || []);
+    const dxfF  = fisiere.find(x => /\.dxf$/i.test(x.name));
+    const stepF = fisiere.find(x => /\.(step|stp)$/i.test(x.name));
+    if (!dxfF && !stepF) return;
+    setExtracting({ msg: "Citesc fișierele CAD…", pct: 20 });
+    try {
+      const dxf  = dxfF  ? parseDXF(await dxfF.text())   : null;
+      const step = stepF ? parseSTEP(await stepF.text()) : null;
+      setF(prev => aplicaCAD(prev, dxf, step, materiale, categorii));
+      setExtracting(null);
+    } catch (err) {
+      setExtracting(null);
+      alert("Eroare la citirea CAD: " + (err?.message || err));
+    }
+  };
+
   const handleExtract = async (file) => {
     if (!file) return;
+    if (/\.(dxf|step|stp)$/i.test(file.name)) return handleCAD([file]);
     setExtracted(null);
     setExtracting({ msg: "Se inițializează…", pct: 0 });
     try {
@@ -2557,13 +3435,33 @@ function SubOfertaNou({ oferta, clienti, materiale, categorii, tarife, onSave, o
               <input type="checkbox" checked={f.tolerantaStr} onChange={e=>s("tolerantaStr",e.target.checked)} style={{ accentColor: T.accent }} />
               Toleranțe strânse <span style={{ fontSize:10, color:T.textFaint }}>×1.3 timp</span>
             </label>
+            <div><Lbl T={T}>Toleranțe generale (DIN ISO 2768-1)</Lbl>
+              <select className="inp" value={f.tolClasa || "m"} onChange={e=>s("tolClasa",e.target.value)}>
+                <option value="f">f — fine (±0.05…0.15)</option>
+                <option value="m">m — middle (±0.1…0.3) · uzual</option>
+                <option value="c">c — coarse (±0.2…0.8)</option>
+                <option value="v">v — very coarse (±0.5…2)</option>
+              </select>
+            </div>
+            <div><Lbl T={T}>Rugozitate cerută (Ra)</Lbl>
+              <select className="inp" value={f.ra || "3.2"} onChange={e=>s("ra",e.target.value)}>
+                <option value="6.3">Ra 6.3 — degroșat</option>
+                <option value="3.2">Ra 3.2 — uzual</option>
+                <option value="1.6">Ra 1.6 — finisat (×1.18)</option>
+                <option value="0.8">Ra 0.8 — fin (×1.45)</option>
+                <option value="0.4">Ra 0.4 — foarte fin (×1.9)</option>
+              </select>
+            </div>
           </div>
+
+          <div style={{ fontSize:11, color:T.textDim, letterSpacing:".5px", fontWeight:600, marginTop:8, marginBottom:-6 }}>6. TRATAMENTE ULTERIOARE</div>
+          <TratamenteSelect valoare={f.tratamente||[]} onChange={v=>s("tratamente",v)} est={est} T={T} />
 
           <div><Lbl T={T}>Observații / specificații (toleranțe, finisaj, etc.)</Lbl>
             <textarea className="inp" rows={3} value={f.obs} onChange={e=>s("obs",e.target.value)} placeholder="ex: Toleranțe ISO h7, finisaj Ra 1.6, oxidare neagră ZWARTEN..." style={{ resize:"vertical", fontFamily:"inherit" }} />
           </div>
 
-          <div style={{ fontSize:11, color:T.textDim, letterSpacing:".5px", fontWeight:600, marginTop:4, marginBottom:-6 }}>6. ATAȘAMENTE & EXTRAGERE AUTOMATĂ</div>
+          <div style={{ fontSize:11, color:T.textDim, letterSpacing:".5px", fontWeight:600, marginTop:4, marginBottom:-6 }}>7. ATAȘAMENTE & EXTRAGERE AUTOMATĂ</div>
 
           {/* BUTON EXTRAGERE DIN DESEN */}
           <div style={{ background:`${T.purple}0d`, border:`1px solid ${T.purple}40`, borderRadius:8, padding:14 }}>
@@ -2572,12 +3470,20 @@ function SubOfertaNou({ oferta, clienti, materiale, categorii, tarife, onSave, o
                 <div style={{ fontSize:12.5, fontWeight:700, color:T.purple, marginBottom:3 }}>🔍 Extrage date din desen PDF</div>
                 <div style={{ fontSize:11, color:T.textDim, lineHeight:1.5 }}>
                   Citește automat dimensiuni, filete, material și cantitate. Funcționează și pe desene fără text (OCR).
+                  <br/><b style={{ color:T.textMuted }}>DXF și STEP</b> se citesc direct: material, tratament, rugozitate,
+                  clasa de toleranțe, filete și ajustaje din DXF; gabarit și complexitate din STEP. Fără AI, instantaneu.
                 </div>
               </div>
+              <div style={{ display:"flex", gap:8 }}>
               <label className="btn" style={{ background:T.purple, color:"#fff", padding:"9px 16px", borderRadius:7, fontSize:12, fontWeight:600, cursor: extracting ? "wait" : "pointer", opacity: extracting ? 0.6 : 1 }}>
-                {extracting ? "Se procesează…" : "📄 Selectează PDF"}
+                {extracting ? "Se procesează…" : "📄 PDF"}
                 <input type="file" accept=".pdf" disabled={!!extracting} onChange={e => handleExtract(e.target.files[0])} style={{ display:"none" }} />
               </label>
+              <label className="btn" style={{ background:T.accentHover, color:"#fff", padding:"9px 16px", borderRadius:7, fontSize:12, fontWeight:600, cursor: extracting ? "wait" : "pointer", opacity: extracting ? 0.6 : 1 }}>
+                📐 DXF / STEP
+                <input type="file" accept=".dxf,.step,.stp" multiple disabled={!!extracting} onChange={e => handleCAD(e.target.files)} style={{ display:"none" }} />
+              </label>
+              </div>
             </div>
 
             {/* PROGRESS */}
@@ -2644,20 +3550,34 @@ function SubOfertaNou({ oferta, clienti, materiale, categorii, tarife, onSave, o
                 <Row label="Volum piesă finită" val={`${est.volFinCM3.toFixed(1)} cm³ (${est.masaFinKg.toFixed(3)} kg)`} T={T} />
               </div>
               <div style={{ height:1, background:T.border, margin:"6px -18px 12px" }} />
-              <div style={{ display:"flex", flexDirection:"column", gap:7, marginBottom:12 }}>
-                <Row label="Setup (programare+prindere)" val={`${est.setupMin.toFixed(0)} min`} T={T} />
-                <Row label="Prelucrare propriu-zisă" val={`${est.timpPrelucrareMin.toFixed(1)} min`} T={T} />
-                {est.timpGauri > 0 && <Row label={`Găuri filetate (${f.nrGauri}× ${f.filetGauri})`} val={`${est.timpGauri.toFixed(1)} min`} T={T} />}
-                {est.timpAlezaj > 0 && <Row label="Alezaj precis" val={`${est.timpAlezaj} min`} T={T} />}
-                <Row label="TIMP TOTAL" val={`${Math.round(est.timpMin)} min · ${(est.timpMin/60).toFixed(2)} h`} highlight T={T} />
-                <Row label="Tarif aplicat" val={`${est.tarif} €/h`} T={T} />
+              <PlanOperatii est={est} T={T} />
+              <div style={{ display:"flex", flexDirection:"column", gap:7, marginTop:10, marginBottom:12 }}>
+                <Row label="TIMP / BUCATĂ" val={`${Math.round(est.timpMin)} min · ${(est.timpMin/60).toFixed(2)} h`} highlight T={T} />
+                {est.qtyn > 1 && <Row label={`Timp lot (${est.qtyn} buc)`} val={`${(est.timpLotMin/60).toFixed(1)} h`} T={T} />}
+                <Row label="Rată îndepărtare" val={`${est.rataEfectiva.toFixed(1)} cm³/min`} T={T} />
+                <Row label="Tarif mediu ponderat" val={`${est.tarif.toFixed(0)} €/h`} T={T} />
               </div>
               <div style={{ height:1, background:T.border, margin:"6px -18px 12px" }} />
               <div style={{ display:"flex", flexDirection:"column", gap:7 }}>
-                <Row label="Cost manoperă" val={fmtE(est.costMano)} T={T} />
-                <Row label={`Cost material (×${est.factorRisipa.toFixed(2)})`} val={fmtE(est.costMat)} T={T} />
-                <Row label={`Marjă profit ${tarife.marja}%`} val={fmtE(est.pretBaza * tarife.marja/100)} T={T} />
+                <RowPond label="Cost manoperă"  val={est.costMano}   total={est.costFabricatie} T={T} />
+                <RowPond label={`Material (×${est.factorRisipa.toFixed(2)})`} val={est.costMat} total={est.costFabricatie} T={T} />
+                {est.costTratBuc > 0 && <RowPond label={`Tratamente (${est.detaliiTrat.length})`} val={est.costTratBuc} total={est.costFabricatie} T={T} />}
               </div>
+              <div style={{ height:1, background:T.border, margin:"10px -18px" }} />
+              <div style={{ display:"flex", flexDirection:"column", gap:6 }}>
+                <Row label="Cost fabricație" val={fmtE(est.costFabricatie)} T={T} />
+                <Row label={`+ Regie ${est.pctRegie}%`} val={fmtE(est.valRegie)} T={T} />
+                <Row label="= Cost prim" val={fmtE(est.costPrim)} highlight T={T} />
+                <Row label={`+ Profit ${est.pctProfit}%`} val={fmtE(est.valProfit)} T={T} />
+                {est.pctDiscount > 0 && <Row label={`− Discount ${est.pctDiscount}%`} val={`-${fmtE(est.valDiscount)}`} T={T} />}
+              </div>
+              {est.costMat / est.costFabricatie > 0.5 && (
+                <div style={{ marginTop:10, background:`${T.warning}12`, border:`1px solid ${T.warning}35`, borderRadius:6, padding:"8px 10px", fontSize:10.5, color:T.warning, lineHeight:1.5 }}>
+                  Materialul e {((est.costMat/est.costFabricatie)*100).toFixed(0)}% din costul de fabricație. Se îndepărtează {est.procIndep.toFixed(0)}% din bară
+                  ({(est.masaBrutKg - est.masaFinKg).toFixed(1)} kg șpan/buc). Un semifabricat mai apropiat de formă
+                  (țeavă, debitat la cotă, turnat) ar reduce prețul mai mult decât orice optimizare de prelucrare.
+                </div>
+              )}
               <div style={{ height:1, background:T.border, margin:"12px -18px" }} />
               <div style={{ display:"flex", justifyContent:"space-between", alignItems:"center" }}>
                 <span style={{ fontSize:12, color:T.textMuted, fontWeight:600 }}>PREȚ / BUC:</span>
@@ -2667,8 +3587,13 @@ function SubOfertaNou({ oferta, clienti, materiale, categorii, tarife, onSave, o
                 <span style={{ fontSize:11, color:T.textDim }}>Total {f.qty} buc:</span>
                 <span style={{ fontSize:14, fontWeight:700, color:T.accent }}>{fmtE(est.pretTotal)}</span>
               </div>
+              <TermenLivrare est={est} T={T} />
             </> : <div style={{ fontSize:12, color:T.textDim, textAlign:"center", padding:"20px 0" }}>Introduceți dimensiuni pentru estimare</div>}
           </div>
+
+          {est && est.volBrutCM3 > 0 && (
+            <ScaraPret f={f} categorii={categorii} materiale={materiale} tarife={tarife} T={T} />
+          )}
 
           {/* OVERRIDE PRET */}
           <div className="card" style={{ padding:16 }}>
@@ -2705,6 +3630,312 @@ function Row({ label, val, highlight, T }) {
     <div style={{ display:"flex", justifyContent:"space-between", alignItems:"center" }}>
       <span style={{ fontSize:11, color:T.textDim }}>{label}:</span>
       <span style={{ fontSize:12, color: highlight ? T.accent : T.textMuted, fontWeight: highlight ? 700 : 500 }}>{val}</span>
+    </div>
+  );
+}
+
+// Selector tratamente ulterioare, grupate, cu cost live
+function TratamenteSelect({ valoare, onChange, est, T }) {
+  const toggle = (id) => {
+    onChange(valoare.includes(id) ? valoare.filter(x => x !== id) : [...valoare, id]);
+  };
+  const grupe = ["Acoperire", "Termic", "Mecanic"];
+  const costPerTrat = new Map((est?.detaliiTrat || []).map(d => [d.id, d]));
+
+  return (
+    <div style={{ background:T.bgInput, border:`1px solid ${T.border}`, borderRadius:8, padding:14 }}>
+      {grupe.map(g => (
+        <div key={g} style={{ marginBottom:10 }}>
+          <div style={{ fontSize:10, color:T.textFaint, letterSpacing:".6px", fontWeight:700, marginBottom:6 }}>{g.toUpperCase()}</div>
+          <div style={{ display:"flex", flexWrap:"wrap", gap:6 }}>
+            {TRATAMENTE_DEF.filter(t => t.grupa === g).map(t => {
+              const on = valoare.includes(t.id);
+              const d = costPerTrat.get(t.id);
+              return (
+                <button key={t.id} className="btn" onClick={()=>toggle(t.id)}
+                  title={`${t.pretKg} €/kg · minim comandă ${t.minLot} €`}
+                  style={{
+                    padding:"6px 11px", borderRadius:6, fontSize:11.5, fontWeight:600,
+                    background: on ? `${T.accent}20` : T.bgPanel,
+                    color: on ? T.accent : T.textDim,
+                    border:`1px solid ${on ? T.accent+"66" : T.border}`,
+                  }}>
+                  {on ? "✓ " : ""}{t.name}
+                  {on && d && <span style={{ marginLeft:6, opacity:.85 }}>{fmtE(d.costBuc)}/buc</span>}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      ))}
+      {valoare.length > 0 && est && (
+        <div style={{ borderTop:`1px solid ${T.border}`, marginTop:4, paddingTop:10, fontSize:11, color:T.textDim, lineHeight:1.6 }}>
+          Total tratamente: <b style={{ color:T.textMuted }}>{fmtE(est.costTratBuc)}/buc</b>
+          {" · "}pe masa piesei finite ({est.masaFinKg?.toFixed(3)} kg × {est.qtyn} buc)
+          {est.detaliiTrat?.some(d => d.subMinim) && (
+            <div style={{ color:T.warning, marginTop:4 }}>
+              ⚠ La această cantitate se aplică minimul de comandă al furnizorului — costul pe bucată scade dacă mărești lotul.
+            </div>
+          )}
+        </div>
+      )}
+      {valoare.length === 0 && (
+        <div style={{ fontSize:11, color:T.textFaint, marginTop:2 }}>
+          Niciun tratament — piesa se livrează așa cum iese de pe mașină.
+        </div>
+      )}
+    </div>
+  );
+}
+
+// Rând de cost cu pondere procentuală + bară vizuală
+// Condiții comerciale, poziții libere, TVA și texte libere pentru ofertă
+function CondCometciale({ f, setF, clienti, T }) {
+  const [deschis, setDeschis] = useState(false);
+  const s = (k,v) => setF(p => ({ ...p, [k]: v }));
+  const cl = clienti.find(c => c.id === f.clientId);
+  const tva = determinaTVA(cl, f.tvaMod);
+
+  const extra = f.liniiExtra || [];
+  const setExtra = (v) => s("liniiExtra", v);
+  const addExtra = () => setExtra([...extra, { id: uid(), den:"", val:0, obs:"" }]);
+  const updExtra = (id, k, v) => setExtra(extra.map(l => l.id === id ? { ...l, [k]: v } : l));
+  const delExtra = (id) => setExtra(extra.filter(l => l.id !== id));
+
+  return (
+    <div className="card" style={{ padding:0, overflow:"hidden" }}>
+      <div onClick={()=>setDeschis(v=>!v)} style={{ padding:"13px 18px", display:"flex", justifyContent:"space-between", alignItems:"center", cursor:"pointer", borderBottom: deschis ? `1px solid ${T.border}` : "none" }}>
+        <span style={{ fontSize:11, color:T.textDim, letterSpacing:".5px", fontWeight:700 }}>
+          {deschis ? "▾" : "▸"} CONDIȚII COMERCIALE ȘI TVA
+        </span>
+        <span style={{ fontSize:11, color:T.textFaint }}>
+          {f.valabilitate || 30} zile · {f.incoterm || "—"} · TVA {tva.cota}%
+          {extra.length > 0 && ` · ${extra.length} poziții extra`}
+        </span>
+      </div>
+
+      {deschis && (
+        <div style={{ padding:18, display:"flex", flexDirection:"column", gap:14 }}>
+          <div className="grid-3-cols">
+            <div><Lbl T={T}>Nr. cerere client</Lbl>
+              <input className="inp" value={f.nrCerere||""} onChange={e=>s("nrCerere",e.target.value)} placeholder="ex: RFQ-2026-118" /></div>
+            <div><Lbl T={T}>Valabilitate ofertă (zile)</Lbl>
+              <input className="inp" type="number" min={1} value={f.valabilitate||30} onChange={e=>s("valabilitate",Number(e.target.value)||30)} /></div>
+            <div><Lbl T={T}>Condiție de plată</Lbl>
+              <input className="inp" value={f.termenPlata||""} onChange={e=>s("termenPlata",e.target.value)} placeholder="30 zile de la factură" /></div>
+            <div><Lbl T={T}>Condiție de livrare (Incoterm)</Lbl>
+              <select className="inp" value={f.incoterm||"EXW Iași"} onChange={e=>s("incoterm",e.target.value)}>
+                {["EXW Iași","FCA Iași","CPT","CIP","DAP","DDP"].map(v=><option key={v}>{v}</option>)}
+              </select></div>
+            <div><Lbl T={T}>Mod de expediere</Lbl>
+              <input className="inp" value={f.metodaLivrare||""} onChange={e=>s("metodaLivrare",e.target.value)} placeholder="Curier / expediție" /></div>
+            <div><Lbl T={T}>Regim TVA</Lbl>
+              <select className="inp" value={f.tvaMod||"auto"} onChange={e=>s("tvaMod",e.target.value)}>
+                <option value="auto">Automat (după țara clientului)</option>
+                <option value="ro19">TVA România 19%</option>
+                <option value="scutit">Scutit 0%</option>
+              </select></div>
+          </div>
+
+          <div style={{ background: tva.cota === 0 ? `${T.success}10` : T.bgInput, border:`1px solid ${tva.cota === 0 ? T.success+"35" : T.border}`, borderRadius:6, padding:"9px 12px", fontSize:11, color: tva.cota === 0 ? T.success : T.textDim, lineHeight:1.5 }}>
+            <b>TVA aplicat: {tva.cota}%</b>
+            {cl && <> — client {cl.name} ({cl.tara || "RO"}{cl.cui ? `, ${cl.cui}` : ", fără cod TVA"})</>}
+            {tva.nota && <div style={{ marginTop:3, color: tva.cota === 0 ? T.success : T.warning }}>{tva.nota}</div>}
+          </div>
+
+          {/* POZIȚII LIBERE */}
+          <div>
+            <div style={{ display:"flex", justifyContent:"space-between", alignItems:"center", marginBottom:7 }}>
+              <Lbl T={T}>Poziții suplimentare (transport, SDV, ambalaj special)</Lbl>
+              <button className="btn" onClick={addExtra} style={{ background:T.bgHover, color:T.textMuted, padding:"5px 11px", borderRadius:5, fontSize:11, fontWeight:600 }}>+ Adaugă</button>
+            </div>
+            {extra.length === 0 && <div style={{ fontSize:11, color:T.textFaint }}>Nicio poziție suplimentară.</div>}
+            {extra.map(l => (
+              <div key={l.id} style={{ display:"flex", gap:7, marginBottom:6, alignItems:"center" }}>
+                <input className="inp" value={l.den} onChange={e=>updExtra(l.id,"den",e.target.value)} placeholder="Denumire (ex: Dispozitiv de prindere)" style={{ flex:2 }} />
+                <input className="inp" value={l.obs} onChange={e=>updExtra(l.id,"obs",e.target.value)} placeholder="Detaliu (opțional)" style={{ flex:2 }} />
+                <input className="inp" type="number" min={0} value={l.val} onChange={e=>updExtra(l.id,"val",Number(e.target.value)||0)} placeholder="€" style={{ width:100 }} />
+                <button className="btn" onClick={()=>delExtra(l.id)} style={{ background:`${T.danger}15`, color:T.danger, padding:"7px 10px", borderRadius:5, fontSize:12 }}>✕</button>
+              </div>
+            ))}
+          </div>
+
+          <div className="grid-2-cols">
+            <div><Lbl T={T}>Text introductiv (apare înaintea tabelului)</Lbl>
+              <textarea className="inp" rows={3} value={f.textIntro||""} onChange={e=>s("textIntro",e.target.value)} placeholder="Ca urmare a cererii dumneavoastră, vă transmitem următoarea ofertă…" style={{ resize:"vertical", fontFamily:"inherit" }} /></div>
+            <div><Lbl T={T}>Text de încheiere</Lbl>
+              <textarea className="inp" rows={3} value={f.textFinal||""} onChange={e=>s("textFinal",e.target.value)} placeholder="Rămânem la dispoziție pentru orice clarificare tehnică." style={{ resize:"vertical", fontFamily:"inherit" }} /></div>
+          </div>
+
+          <div><Lbl T={T}>Observații interne / note pe ofertă</Lbl>
+            <textarea className="inp" rows={2} value={f.obs||""} onChange={e=>s("obs",e.target.value)} style={{ resize:"vertical", fontFamily:"inherit" }} /></div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// Planul de operații — ce se execută efectiv, pe ce mașină, cât durează
+const ICON_MASINA = { fierastrau:"◫", strung:"⟳", freza:"◧", control:"◎" };
+function PlanOperatii({ est, T }) {
+  const [deschis, setDeschis] = useState(true);
+  if (!est?.operatii?.length) return null;
+  const maxT = Math.max(...est.operatii.map(o => o.timpBuc + o.setup / est.qtyn));
+
+  return (
+    <div>
+      <div onClick={()=>setDeschis(v=>!v)} style={{ display:"flex", justifyContent:"space-between", alignItems:"center", cursor:"pointer", marginBottom:8 }}>
+        <span style={{ fontSize:10.5, color:T.textFaint, letterSpacing:".6px", fontWeight:700 }}>
+          {deschis ? "▾" : "▸"} PLAN DE OPERAȚII ({est.operatii.length})
+        </span>
+        <span style={{ fontSize:10.5, color:T.textFaint }}>min/buc · €/h</span>
+      </div>
+      {deschis && (
+        <div style={{ display:"flex", flexDirection:"column", gap:7 }}>
+          {est.operatii.map((o, i) => {
+            const tBuc = o.timpBuc + o.setup / est.qtyn;
+            return (
+              <div key={i}>
+                <div style={{ display:"flex", justifyContent:"space-between", alignItems:"baseline", gap:8 }}>
+                  <span style={{ fontSize:11, color:T.textDim, whiteSpace:"nowrap", overflow:"hidden", textOverflow:"ellipsis" }}>
+                    <span style={{ color:T.textFaint, marginRight:5 }}>{ICON_MASINA[o.masina]}</span>{o.nume}
+                  </span>
+                  <span style={{ fontSize:11.5, color:T.textMuted, fontWeight:600, whiteSpace:"nowrap" }}>
+                    {tBuc.toFixed(1)} <span style={{ color:T.textFaint, fontWeight:500, fontSize:10 }}>· {o.tarif}€/h</span>
+                  </span>
+                </div>
+                <div style={{ height:3, background:T.border, borderRadius:2, marginTop:3, overflow:"hidden", display:"flex" }}>
+                  <div style={{ width:`${(o.timpBuc/maxT)*100}%`, height:"100%", background:T.accent }} />
+                  <div style={{ width:`${(o.setup/est.qtyn/maxT)*100}%`, height:"100%", background:`${T.accent}55` }} />
+                </div>
+                {o.detaliu && <div style={{ fontSize:9.5, color:T.textFaint, marginTop:2 }}>{o.detaliu}</div>}
+              </div>
+            );
+          })}
+          <div style={{ fontSize:9.5, color:T.textFaint, marginTop:2 }}>
+            Bara plină = prelucrare · bara pală = setup amortizat pe {est.qtyn} buc
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// Adaugă N zile lucrătoare la o dată (sare weekendurile)
+function adaugaZileLucratoare(dataStart, zile) {
+  const d = new Date(dataStart);
+  let ramase = zile;
+  while (ramase > 0) {
+    d.setDate(d.getDate() + 1);
+    const zi = d.getDay();
+    if (zi !== 0 && zi !== 6) ramase--;
+  }
+  return d;
+}
+
+// Termen de livrare estimat, cu defalcare pe etape
+function TermenLivrare({ est, T }) {
+  const [deschis, setDeschis] = useState(false);
+  if (!est) return null;
+  const data = adaugaZileLucratoare(new Date(), est.termenZile);
+  const dataStr = data.toLocaleDateString("ro-RO", { day:"2-digit", month:"short", year:"numeric" });
+
+  const etape = [
+    { l:"Aprovizionare material", z: est.zileMat },
+    { l:"Prelucrare",             z: est.zileMasina },
+    { l:"Tratamente (extern)",    z: est.zileTrat },
+    { l:"Control + ambalare",     z: est.zileTampon },
+  ].filter(e => e.z > 0);
+
+  return (
+    <div style={{ marginTop:12, paddingTop:12, borderTop:`1px solid ${T.border}` }}>
+      <div onClick={()=>setDeschis(v=>!v)} style={{ display:"flex", justifyContent:"space-between", alignItems:"center", cursor:"pointer" }}>
+        <span style={{ fontSize:11, color:T.textDim }}>
+          {deschis ? "▾" : "▸"} Termen estimat:
+        </span>
+        <span style={{ fontSize:12, color:T.textMuted, fontWeight:600 }}>
+          {est.termenZile} zile lucr. <span style={{ color:T.textFaint, fontWeight:500 }}>· {dataStr}</span>
+        </span>
+      </div>
+      {deschis && (
+        <div style={{ marginTop:8, display:"flex", flexDirection:"column", gap:5 }}>
+          {etape.map(e => (
+            <div key={e.l} style={{ display:"flex", justifyContent:"space-between", fontSize:10.5 }}>
+              <span style={{ color:T.textFaint }}>{e.l}</span>
+              <span style={{ color:T.textDim }}>{e.z} {e.z === 1 ? "zi" : "zile"}</span>
+            </div>
+          ))}
+          <div style={{ fontSize:10, color:T.textFaint, marginTop:4, lineHeight:1.5 }}>
+            Calculat la {(est.timpLotMin/60).toFixed(1)} h de mașină pentru lot. Ajustează capacitatea zilnică
+            și zilele de aprovizionare în Tarife.
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function RowPond({ label, val, total, T }) {
+  const pct = total > 0 ? (val / total) * 100 : 0;
+  return (
+    <div>
+      <div style={{ display:"flex", justifyContent:"space-between", alignItems:"center" }}>
+        <span style={{ fontSize:11, color:T.textDim }}>{label}:</span>
+        <span style={{ fontSize:12, color:T.textMuted, fontWeight:500 }}>
+          {fmtE(val)} <span style={{ color:T.textFaint, fontSize:10.5 }}>· {pct.toFixed(0)}%</span>
+        </span>
+      </div>
+      <div style={{ height:3, background:T.border, borderRadius:2, marginTop:4, overflow:"hidden" }}>
+        <div style={{ width:`${Math.min(100, pct)}%`, height:"100%", background: pct > 50 ? T.warning : T.accent, borderRadius:2 }} />
+      </div>
+    </div>
+  );
+}
+
+// Scară de preț pe cantități (Staffelpreise) — exploatează amortizarea setup-ului
+const TREPTE_QTY = [1, 2, 5, 10, 25, 50, 100];
+function ScaraPret({ f, categorii, materiale, tarife, T }) {
+  const trepte = useMemo(() => {
+    return TREPTE_QTY.map(q => {
+      const e = calcEstimare({ ...f, qty: q }, categorii, materiale, tarife);
+      return e ? { q, buc: e.pretBuc, total: e.pretTotal } : null;
+    }).filter(Boolean);
+  }, [f, categorii, materiale, tarife]);
+
+  if (trepte.length === 0) return null;
+  const ref = trepte[0].buc;
+  const qCurent = Math.max(1, Number(f.qty) || 1);
+
+  return (
+    <div className="card" style={{ padding:16 }}>
+      <div style={{ fontSize:11, color:T.textDim, letterSpacing:".5px", fontWeight:700, marginBottom:10 }}>
+        📉 PREȚ PE CANTITĂȚI
+      </div>
+      <div style={{ display:"flex", flexDirection:"column", gap:4 }}>
+        {trepte.map(t => {
+          const activ = t.q === qCurent;
+          const reducere = ref > 0 ? (1 - t.buc / ref) * 100 : 0;
+          return (
+            <div key={t.q} style={{
+              display:"flex", alignItems:"center", justifyContent:"space-between",
+              padding:"6px 9px", borderRadius:5, fontSize:11.5,
+              background: activ ? `${T.accent}15` : "transparent",
+              border:`1px solid ${activ ? T.accent+"44" : "transparent"}`,
+            }}>
+              <span style={{ color: activ ? T.accent : T.textDim, fontWeight: activ ? 700 : 500, minWidth:48 }}>
+                {t.q} buc
+              </span>
+              <span style={{ color: activ ? T.accent : T.textMuted, fontWeight:600 }}>{fmtE(t.buc)}</span>
+              <span style={{ color: reducere > 0.5 ? T.success : T.textFaint, fontSize:10.5, minWidth:44, textAlign:"right" }}>
+                {reducere > 0.5 ? `−${reducere.toFixed(0)}%` : "—"}
+              </span>
+            </div>
+          );
+        })}
+      </div>
+      <div style={{ fontSize:10, color:T.textFaint, marginTop:8, lineHeight:1.5 }}>
+        Setup-ul se amortizează pe lot; materialul și tratamentele rămân proporționale.
+      </div>
     </div>
   );
 }
@@ -2750,7 +3981,7 @@ function SubTarife({ tarife, setTarife, materiale, setMateriale, onBack, showToa
       </PH>
 
       <div className="card" style={{ padding:20 }}>
-        <div style={{ fontSize:11, color:T.textDim, letterSpacing:".5px", fontWeight:600, marginBottom:14 }}>TARIFE ORARE & MARJĂ</div>
+        <div style={{ fontSize:11, color:T.textDim, letterSpacing:".5px", fontWeight:600, marginBottom:14 }}>TARIFE ORARE & SETUP</div>
         <div style={{ display:"grid", gridTemplateColumns:"repeat(3,1fr)", gap:14 }}>
           {[
             { k:"frezare3",     l:"Frezare CNC 3-axe",    s:"€/h" },
@@ -2758,7 +3989,11 @@ function SubTarife({ tarife, setTarife, materiale, setMateriale, onBack, showToa
             { k:"strungConv",   l:"Strung convențional",  s:"€/h" },
             { k:"setupFrezare", l:"Setup frezare (fix)",  s:"€" },
             { k:"setupStrung",  l:"Setup strung (fix)",   s:"€" },
-            { k:"marja",        l:"Marjă profit",         s:"%" },
+            { k:"debitare",     l:"Fierăstrău / debitare", s:"€/h" },
+            { k:"control",      l:"Banc de control",     s:"€/h" },
+            { k:"capacitateOreZi", l:"Capacitate mașină/zi", s:"ore" },
+            { k:"zileMaterial",    l:"Aprovizionare material", s:"zile" },
+            { k:"zileTampon",      l:"Tampon control+ambalare", s:"zile" },
           ].map(({k,l,s})=>(
             <div key={k}>
               <Lbl T={T}>{l} <span style={{ color:T.textFaint }}>({s})</span></Lbl>
@@ -2769,6 +4004,57 @@ function SubTarife({ tarife, setTarife, materiale, setMateriale, onBack, showToa
         <div style={{ display:"flex", justifyContent:"flex-end", marginTop:16 }}>
           <button className="btn" onClick={saveTarife} style={{ background:T.accentHover, color:"#fff", padding:"9px 20px", borderRadius:6, fontSize:12, fontWeight:600 }}>Salvează tarife</button>
         </div>
+      </div>
+
+      <div className="card" style={{ padding:20 }}>
+        <div style={{ fontSize:11, color:T.textDim, letterSpacing:".5px", fontWeight:600, marginBottom:6 }}>SCHEMA DE CALCUL</div>
+        <div style={{ fontSize:11.5, color:T.textFaint, marginBottom:14, lineHeight:1.6 }}>
+          Regia acoperă costurile care nu se pot atribui unei comenzi anume — chirie, utilități, scule și SDV-uri,
+          contabilitate, software, timpul petrecut cu ofertarea. Profitul e ce rămâne peste ele.
+          Separându-le, vezi cât câștigi de fapt.
+        </div>
+        <div className="grid-3-cols">
+          {[
+            { k:"regie",    l:"Regie",             s:"%", h:"costuri indirecte" },
+            { k:"profit",   l:"Profit",            s:"%", h:"câștig efectiv" },
+            { k:"discount", l:"Discount implicit", s:"%", h:"0 = fără" },
+          ].map(({k,l,s,h})=>(
+            <div key={k}>
+              <Lbl T={T}>{l} <span style={{ color:T.textFaint }}>({s})</span></Lbl>
+              <input className="inp" type="number" min={0} step="0.1" value={t[k] ?? 0} onChange={e=>setT(p=>({...p,[k]:Number(e.target.value)||0}))} />
+              <div style={{ fontSize:10, color:T.textFaint, marginTop:3 }}>{h}</div>
+            </div>
+          ))}
+        </div>
+
+        {(() => {
+          const r = Number(t.regie)||0, pf = Number(t.profit)||0, d = Number(t.discount)||0;
+          const dupaRegie = 100 * (1 + r/100);
+          const dupaProfit = dupaRegie * (1 + pf/100);
+          const final = dupaProfit * (1 - d/100);
+          return (
+            <div style={{ marginTop:16, background:T.bgInput, border:`1px solid ${T.border}`, borderRadius:7, padding:14 }}>
+              <div style={{ fontSize:10.5, color:T.textFaint, letterSpacing:".5px", fontWeight:700, marginBottom:10 }}>
+                EXEMPLU LA 100 € COST DE FABRICAȚIE
+              </div>
+              <div style={{ display:"flex", flexDirection:"column", gap:6 }}>
+                <Row label="Cost fabricație" val="100,00 €" T={T} />
+                <Row label={`+ Regie ${r}%`} val={fmtE(dupaRegie - 100)} T={T} />
+                <Row label="= Cost prim (pragul de pierdere)" val={fmtE(dupaRegie)} highlight T={T} />
+                <Row label={`+ Profit ${pf}%`} val={fmtE(dupaProfit - dupaRegie)} T={T} />
+                {d > 0 && <Row label={`− Discount ${d}%`} val={`-${fmtE(dupaProfit - final)}`} T={T} />}
+                <div style={{ height:1, background:T.border, margin:"4px 0" }} />
+                <div style={{ display:"flex", justifyContent:"space-between", alignItems:"center" }}>
+                  <span style={{ fontSize:12, color:T.textMuted, fontWeight:600 }}>Preț ofertă</span>
+                  <span style={{ fontSize:17, fontWeight:800, color:T.success }}>{fmtE(final)}</span>
+                </div>
+                <div style={{ fontSize:10.5, color:T.textFaint, marginTop:2 }}>
+                  Adaos total {(final - 100).toFixed(1)}% · profit real în preț {((final - dupaRegie)/final*100).toFixed(1)}%
+                </div>
+              </div>
+            </div>
+          );
+        })()}
       </div>
 
       <div className="card" style={{ padding:0, overflow:"hidden" }}>
