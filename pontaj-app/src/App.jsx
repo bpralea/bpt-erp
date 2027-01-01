@@ -325,7 +325,7 @@ function Terminal({ pontaje, setPontaje, lucrari, operatori, posturi, operatorId
   };
 
   const porneste = (c) => {
-    if (!operatorId || !postId) return arata("Alege întâi cine ești și pe ce lucrezi", true);
+    if (!operatorId || !postId) return arata("Alege întâi numele și utilajul", true);
     const p = parseCod(c);
     if (!p) return arata("Cod nerecunoscut: " + String(c).slice(0, 40), true);
     const l = lucrareaLui(String(c).trim());
@@ -352,16 +352,19 @@ function Terminal({ pontaje, setPontaje, lucrari, operatori, posturi, operatorId
   return (
     <div style={{ display:"flex", flexDirection:"column", gap:16 }}>
       <div style={S.card}>
-        <div style={{ display:"grid", gap:12, gridTemplateColumns:"1fr 1fr" }}>
+        {/* Unul sub altul, pe toată lățimea: alăturate, se tăiau şi numele
+            („Grigore Georg…"), şi utilajele („Strung CNC C…"). Pe un post de
+            pontaj, citirea numelui corect e tot ce contează. */}
+        <div style={{ display:"grid", gap:12, gridTemplateColumns:"1fr" }}>
           <div>
-            <div style={S.lbl}>Cine ești</div>
+            <div style={S.lbl}>Nume</div>
             <select style={S.inp} value={operatorId} onChange={e => setOperatorId(e.target.value)}>
               <option value="">— alege —</option>
               {operatori.map(o => <option key={o.id} value={o.id}>{o.nume}</option>)}
             </select>
           </div>
           <div>
-            <div style={S.lbl}>Pe ce lucrezi</div>
+            <div style={S.lbl}>Utilajul</div>
             <select style={S.inp} value={postId} onChange={e => setPostId(e.target.value)}>
               <option value="">— alege —</option>
               {posturi.map(p => <option key={p.id} value={p.id}>{p.nume}</option>)}
