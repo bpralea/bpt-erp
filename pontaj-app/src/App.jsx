@@ -310,12 +310,12 @@ export default function App() {
   // ăsta, şi trebuie să fie acelaşi şi dacă primeşte codul abia peste o lună.
   useEffect(() => { dispozitivId(); citesteCodDinAdresa(); }, []);
 
-  const ruleaza = useCallback(async (tacut = true) => {
+  const ruleaza = useCallback(async (tacut = true, luni = null) => {
     if (!areCod()) { setSinc(s => ({ ...s, stare:"fara-cod" })); return; }
     setSinc(s => ({ ...s, stare:"merge" }));
     const d = dateRef.current;
     const r = await sincronizeaza({
-      prezente: d.prezente, pontaje: d.pontaje, lucrari: d.lucrari,
+      prezente: d.prezente, pontaje: d.pontaje, lucrari: d.lucrari, luni,
       // Lucrările se trimit doar din birou: telefoanele din hală le primesc,
       // nu le propun. Altfel o ştergere de pe un telefon ar învia-o de pe altul.
       trimiteLucrari: d.mod === "birou",
@@ -335,7 +335,7 @@ export default function App() {
       });
     }
     setSinc({ stare:"bine", cand: Date.now(), eroare:null });
-    if (!tacut) arata(`Sincronizat · ${r.dispozitive} dispozitive`);
+    if (!tacut) arata(`Sincronizat · ${r.dispozitive} ${r.dispozitive === 1 ? "dispozitiv" : "dispozitive"}`);
   }, []);
 
   // La pornire, apoi din trei în trei minute, şi imediat ce revine semnalul.
@@ -411,7 +411,7 @@ export default function App() {
           prezente, setPrezente }} />}
         {mod === "birou" && ecran === "lucrari"  && <Lucrari  {...{ lucrari, setLucrari, arata }} />}
         {mod === "birou" && ecran === "registru" && <Registru {...{ pontaje, setPontaje, operatori, sus, numeOp, numePost, prezente, setPrezente }} />}
-        {mod === "birou" && ecran === "export"   && <Export   {...{ pontaje, lucrari, prezente, operatori, posturi, arata }} />}
+        {mod === "birou" && ecran === "export"   && <Export   {...{ pontaje, lucrari, prezente, operatori, posturi, arata, ruleaza, sinc }} />}
       </div>
 
       {mesaj && (
@@ -916,7 +916,7 @@ function Registru({ pontaje, setPontaje, operatori, sus, numeOp, numePost, preze
 }
 
 // ─── Export către ofertare ───────────────────────────────────────────────────
-function Export({ pontaje, lucrari, prezente, operatori, posturi, arata }) {
+function Export({ pontaje, lucrari, prezente, operatori, posturi, arata, ruleaza, sinc }) {
   const t = useMemo(() => construiesteTimpi(pontaje, lucrari), [pontaje, lucrari]);
   const [luna, setLuna] = useState(lunaAcum);
   const pz = prezente || [];
@@ -947,8 +947,20 @@ function Export({ pontaje, lucrari, prezente, operatori, posturi, arata }) {
         </div>
 
         <div style={{ ...S.lbl, marginTop:4 }}>Luna</div>
-        <input type="month" value={luna} onChange={e => setLuna(e.target.value)}
-          style={{ ...S.inp, marginBottom:14 }} />
+        <div style={{ display:"flex", gap:8, marginBottom:6 }}>
+          <input type="month" value={luna} onChange={e => setLuna(e.target.value)}
+            style={{ ...S.inp, flex:1 }} />
+          {/* Sincronizarea obişnuită aduce luna curentă şi pe cea dinainte.
+              Pentru un raport mai vechi, luna aia trebuie cerută anume. */}
+          <button onClick={() => ruleaza?.(false, [luna])} style={S.mic(T.hover, T.muted)}>
+            ↻ adu luna
+          </button>
+        </div>
+        <div style={{ fontSize:11, color:T.dim, marginBottom:14, lineHeight:1.6 }}>
+          {sinc?.stare === "bine"
+            ? "Datele de la toate telefoanele sunt aduse. Pentru o lună mai veche, apasă „adu luna” întâi."
+            : "Atenție: telefonul ăsta nu e sincronizat acum, deci raportul iese doar cu ce are el."}
+        </div>
 
         <div style={{ display:"flex", flexDirection:"column", gap:10 }}>
           <button onClick={descPontaj} disabled={!prezLuna}
