@@ -3,7 +3,12 @@
   "version": "1.0.0",
   "private": true,
   "description": "BPT-Moulds — pontaj atelier și fișe de lucru",
-  "scripts": { "dev": "vite", "build": "vite build", "preview": "vite preview" },
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "postbuild": "node scripts/sw-precache.mjs",
+    "preview": "vite preview"
+  },
   "dependencies": { "react": "^18.3.1", "react-dom": "^18.3.1" },
   "devDependencies": { "@vitejs/plugin-react": "^4.3.1", "vite": "^5.4.2" }
 }

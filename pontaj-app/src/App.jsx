@@ -23,6 +23,32 @@ const usePersist = (key, initial) => {
   return [v, setV];
 };
 
+// Android/Chrome anunță că aplicația se poate instala printr-un eveniment pe care
+// trebuie să-l prindem și să-l ținem: prompt()-ul merge o singură dată, și doar
+// dintr-un click al omului. Pe iPhone evenimentul nu există — acolo instalarea se
+// face din Share -> "Add to Home Screen", deci butonul nu apare și nu promitem nimic.
+const useInstalabil = () => {
+  const ev = useRef(null);
+  const [gata, setGata] = useState(false);
+  useEffect(() => {
+    const prinde = (e) => { e.preventDefault(); ev.current = e; setGata(true); };
+    const instalat = () => { ev.current = null; setGata(false); };
+    window.addEventListener("beforeinstallprompt", prinde);
+    window.addEventListener("appinstalled", instalat);
+    return () => {
+      window.removeEventListener("beforeinstallprompt", prinde);
+      window.removeEventListener("appinstalled", instalat);
+    };
+  }, []);
+  const instaleaza = async () => {
+    if (!ev.current) return;
+    ev.current.prompt();
+    await ev.current.userChoice;
+    ev.current = null; setGata(false);
+  };
+  return [gata, instaleaza];
+};
+
 const fmtDur = (m) => {
   const t = Math.round(m);
   return t < 60 ? `${t} min` : `${Math.floor(t / 60)}h ${String(t % 60).padStart(2, "0")}m`;
@@ -95,6 +121,7 @@ export default function App() {
   const lucrareaLui = (cod) => lucrari.find(l => l.cod === cod);
 
   const sus = useMemo(() => suspecte(pontaje), [pontaje]);
+  const [sePoateInstala, instaleaza] = useInstalabil();
 
   return (
     <div style={{ fontFamily:"system-ui,-apple-system,'Segoe UI',sans-serif", background:T.bg,
@@ -107,6 +134,11 @@ export default function App() {
           <div style={{ fontWeight:800, fontSize:16, lineHeight:1.2 }}>Pontaj atelier</div>
           <div style={{ fontSize:11, color:T.dim, letterSpacing:.6 }}>BPT-MOULDS</div>
         </div>
+        {sePoateInstala && (
+          <button onClick={instaleaza} style={{ ...S.mic(T.accent, "#fff"), fontSize:12, padding:"7px 11px" }}>
+            ⤓ Instalează
+          </button>
+        )}
         {sus.length > 0 && (
           <div onClick={() => setEcran("registru")} style={{ fontSize:12, color:T.warn, fontWeight:700, cursor:"pointer" }}>
             ⚠ {sus.length}
