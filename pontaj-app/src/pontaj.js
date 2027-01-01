@@ -199,7 +199,12 @@ export function timpiReali(pontaje, schimburi = SCHIMBURI_DEF) {
     r.pauzaScazuta += cp;
     const d = Math.max(0, minute(p.start, p.stop) - cp);
     if (p.faza === "pregatire") r.pregatire += d; else r.productie += d;
-    if (p.qtyBun != null) r.qty = Math.max(r.qty, p.qtyBun);
+    // SUMĂ, nu maxim. Operatorul scrie câte bucăţi a făcut ÎN REPRIZA ACEEA —
+    // aşa cere şi eticheta din Terminal. Dacă Ştefan face 5 dimineaţa şi Iulian
+    // 7 după-amiaza pe aceeaşi fişă, lotul are 12. Cu maxim ar fi ieşit 7, iar
+    // minutele pe bucată — care ajung direct în preţuri — ar fi fost cu ~70%
+    // prea mari.
+    if (p.qtyBun != null) r.qty += p.qtyBun;
     r.nPontaje++; r.operatori.add(p.operatorId); r.posturi.add(p.postId);
   }
   return [...g.values()].map(r => ({

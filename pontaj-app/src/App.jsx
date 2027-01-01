@@ -1,4 +1,6 @@
 import React, { useState, useEffect, useMemo, useRef } from "react";
+import { scrieXLSX, descarcaXLSX } from "./xlsx.js";
+import { raportPontaj, raportTimpi, lunaAcum, etichetaLuna } from "./rapoarte.js";
 import { qrSVG } from "./qr.js";
 import {
   POSTURI_DEF, OPERATORI_DEF, SCHIMBURI_DEF, FAZE,
@@ -334,7 +336,7 @@ export default function App() {
           prezente, setPrezente }} />}
         {mod === "birou" && ecran === "lucrari"  && <Lucrari  {...{ lucrari, setLucrari, arata }} />}
         {mod === "birou" && ecran === "registru" && <Registru {...{ pontaje, setPontaje, operatori, sus, numeOp, numePost, prezente, setPrezente }} />}
-        {mod === "birou" && ecran === "export"   && <Export   {...{ pontaje, lucrari, prezente, operatori, arata }} />}
+        {mod === "birou" && ecran === "export"   && <Export   {...{ pontaje, lucrari, prezente, operatori, posturi, arata }} />}
       </div>
 
       {mesaj && (
@@ -397,7 +399,7 @@ function Terminal({ pontaje, setPontaje, lucrari, operatori, posturi, operatorId
 
   const opreste = () => {
     if (!activ) return;
-    if (activ.faza === "productie" && bun === "") return arata("Scrie câte bucăți bune ai făcut", true);
+    if (activ.faza === "productie" && bun === "") return arata("Scrie câte bucăți bune ai făcut în repriza asta", true);
     setPontaje(opresteFisa(pontaje, activ.id, {
       qtyBun: bun === "" ? null : Number(bun), qtyRebut: Number(reb) || 0 }));
     setBun(""); setReb("");
@@ -464,7 +466,7 @@ function Terminal({ pontaje, setPontaje, lucrari, operatori, posturi, operatorId
           </div>
           {activ.faza !== "intrerupere" && (
             <div style={{ display:"grid", gap:12, gridTemplateColumns:"1fr 1fr", marginBottom:14 }}>
-              <div><div style={S.lbl}>Bucăți bune</div>
+              <div><div style={S.lbl}>Bucăți bune făcute acum</div>
                 <input style={S.inp} inputMode="numeric" value={bun} onChange={e => setBun(e.target.value)}
                   placeholder={l?.qty ? String(l.qty) : "ex. 12"} /></div>
               <div><div style={S.lbl}>Rebut</div>
@@ -839,28 +841,58 @@ function Registru({ pontaje, setPontaje, operatori, sus, numeOp, numePost, preze
 }
 
 // ─── Export către ofertare ───────────────────────────────────────────────────
-function Export({ pontaje, lucrari, prezente, operatori, arata }) {
+function Export({ pontaje, lucrari, prezente, operatori, posturi, arata }) {
   const t = useMemo(() => construiesteTimpi(pontaje, lucrari), [pontaje, lucrari]);
-  const zilePrez = useMemo(() => new Set((prezente || []).map(p => p.zi)).size, [prezente]);
+  const [luna, setLuna] = useState(lunaAcum);
+  const pz = prezente || [];
+
+  const prezLuna    = useMemo(() => pz.filter(p => p.zi.startsWith(luna)).length, [pz, luna]);
+  const pontajeLuna = useMemo(
+    () => pontaje.filter(p => ziLocala(p.start).startsWith(luna)).length, [pontaje, luna]);
+
+  // Fişierele se scriu pe loc, din datele telefonului. Nu există server care să
+  // le genereze singur la sfârşit de lună — apeşi butonul când ai nevoie de ele.
+  const scrie = (nume, foi) => {
+    try {
+      descarcaXLSX(nume, scrieXLSX(foi));
+      arata("Descărcat " + nume);
+    } catch (e) { arata("Nu am putut scrie fişierul: " + (e?.message || e), true); }
+  };
+  const descPontaj    = () => scrie(`pontaj-${luna}.xlsx`, raportPontaj(pz, pontaje, operatori, luna));
+  const descTimpi     = () => scrie(`timpi-${luna}.xlsx`, raportTimpi(pontaje, lucrari, operatori, posturi, luna));
+  const descTimpiTot  = () => scrie(`timpi-tot-${azi()}.xlsx`, raportTimpi(pontaje, lucrari, operatori, posturi, null));
   return (
     <div style={{ display:"flex", flexDirection:"column", gap:16 }}>
       <div style={S.card}>
-        <div style={S.lbl}>Pontaj de prezenţă</div>
+        <div style={S.lbl}>Rapoarte Excel</div>
         <div style={{ fontSize:13, color:T.muted, marginBottom:14, lineHeight:1.6 }}>
-          Sosirile şi plecările, pentru salarii. Se deschide direct în Excel.
-          Zilele fără Plecare apar marcate „DE VERIFICAT" — nu sunt şterse, dar
-          nu intră la ore.
+          Orele şi duratele ies ca valori adevărate, nu ca text: se pot aduna
+          cu SUM şi trec corect peste 24 de ore. Zilele fără Plecare apar
+          marcate „DE VERIFICAT" — rămân în foaia zilnică, dar nu intră la totaluri.
         </div>
-        <div style={{ fontSize:34, fontWeight:900, marginBottom:14 }}>
-          {(prezente || []).length} <span style={{ fontSize:14, fontWeight:600, color:T.dim }}>
-            înregistrări · {zilePrez} {zilePrez === 1 ? "zi" : "zile"}</span>
+
+        <div style={{ ...S.lbl, marginTop:4 }}>Luna</div>
+        <input type="month" value={luna} onChange={e => setLuna(e.target.value)}
+          style={{ ...S.inp, marginBottom:14 }} />
+
+        <div style={{ display:"flex", flexDirection:"column", gap:10 }}>
+          <button onClick={descPontaj} disabled={!prezLuna}
+            style={{ ...S.btn(T.accent), opacity: prezLuna ? 1 : .45 }}>
+            ↓ Pontaj — {etichetaLuna(luna)}
+            <span style={{ fontWeight:500, opacity:.85 }}>
+              {prezLuna ? ` · ${prezLuna} zile` : " · nimic în luna asta"}</span>
+          </button>
+          <button onClick={descTimpi} disabled={!pontajeLuna}
+            style={{ ...S.btn(T.hover, T.text), opacity: pontajeLuna ? 1 : .45 }}>
+            ↓ Timpi pe reper — {etichetaLuna(luna)}
+            <span style={{ fontWeight:500, opacity:.7 }}>
+              {pontajeLuna ? ` · ${pontajeLuna} pontaje` : " · nimic în luna asta"}</span>
+          </button>
+          <button onClick={descTimpiTot} disabled={!pontaje.length}
+            style={{ ...S.mic(T.hover, T.dim), opacity: pontaje.length ? 1 : .45, padding:"11px" }}>
+            ↓ Timpi pe reper — tot istoricul ({pontaje.length} pontaje)
+          </button>
         </div>
-        <button
-          onClick={() => { descarca(`prezenta-${azi()}.csv`, csvPrezenta(prezente || [], pontaje, operatori)); arata("Descărcat"); }}
-          disabled={!(prezente || []).length}
-          style={{ ...S.btn(T.hover, T.text), opacity: (prezente||[]).length ? 1 : .45 }}>
-          ↑ Descarcă prezenţa (CSV)
-        </button>
       </div>
 
       <div style={S.card}>

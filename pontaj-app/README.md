@@ -9,6 +9,33 @@ folder; se construiește și se deployează independent.
 Proiect nou, din același repo, cu **Root Directory = `pontaj-app`**.
 Framework: Vite. Restul se detectează singur.
 
+## Rapoartele Excel
+
+Tabul **Export**, cu alegerea lunii. Două fișiere, fiecare cu două foi:
+
+**`pontaj-AAAA-LL.xlsx`** — pentru salarii.
+*Zilnic*: o linie pe om pe zi, cu sosire, plecare, în hală, pe lucrări,
+nealocat, suplimentar. *Total pe om*: totalurile lunii.
+Zilele fără Plecare rămân în foaia zilnică marcate `DE VERIFICAT`, dar **nu**
+intră la totaluri; sunt numărate separat, ca să se vadă că lipsesc.
+
+**`timpi-AAAA-LL.xlsx`** — pentru calibrarea ofertării.
+*Pe reper*: client, comandă, reper, operație, bucăți, pregătire, producție,
+min/bucată, estimatul din ofertare și raportul **Real/Estimat** — peste 1
+înseamnă ofertat prea ieftin. *Pontaje*: toate înregistrările din spate, ca
+să se poată verifica orice cifră.
+
+Scriitorul `.xlsx` e în `src/xlsx.js`, scris de mână peste `fflate` — două
+tabele simple nu justifică o bibliotecă de Excel de câteva sute de kB.
+
+**Atenție la durate.** Sunt scrise ca fracțiune de zi cu formatul `[h]:mm`,
+nu ca text. Doar așa se pot aduna cu `SUM` și trec corect peste 24 de ore.
+Scrise ca text („8:16") ar arăta identic, dar orice total ar ieși gol — și
+asta s-ar descoperi abia la sfârșit de lună.
+
+Fișierele se scriu pe telefon, în momentul apăsării. Nu există server care să
+le genereze singur la sfârșit de lună.
+
 ## Două moduri, după cine ține telefonul
 
 Fiecare dispozitiv are un rol, ținut local:
