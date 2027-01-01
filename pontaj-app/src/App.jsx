@@ -247,17 +247,21 @@ function Scanner({ onCod, onClose }) {
 const CHEIE_MOD = "bptp_mod";
 const citesteMod = () => {
   try {
-    const h = (location.hash || "").toLowerCase();
-    if (h === "#birou" || h === "#admin") {
-      localStorage.setItem(CHEIE_MOD, "birou");
-      history.replaceState(null, "", location.pathname + location.search);
-      return "birou";
-    }
-    if (h === "#atelier") {
-      localStorage.setItem(CHEIE_MOD, "atelier");
-      history.replaceState(null, "", location.pathname + location.search);
-      return "atelier";
-    }
+    // Hash-ul poate duce mai multe lucruri deodată — „#birou&cod=xxxx" — fiindcă
+    // un singur link e mai simplu de trimis pe WhatsApp decât două. Deci citim
+    // bucăţile, nu hash-ul întreg: o potrivire exactă ar fi ratat tăcut modul
+    // birou de fiecare dată când linkul duce şi codul de acces.
+    const bucati = (location.hash || "").replace(/^#/, "").toLowerCase().split("&").filter(Boolean);
+    const curata = (nou) => {
+      localStorage.setItem(CHEIE_MOD, nou);
+      const ramase = (location.hash || "").replace(/^#/, "").split("&")
+        .filter(x => !/^(birou|admin|atelier)$/i.test(x));
+      history.replaceState(null, "", location.pathname + location.search +
+        (ramase.length ? "#" + ramase.join("&") : ""));
+      return nou;
+    };
+    if (bucati.includes("birou") || bucati.includes("admin")) return curata("birou");
+    if (bucati.includes("atelier")) return curata("atelier");
     return localStorage.getItem(CHEIE_MOD) === "birou" ? "birou" : "atelier";
   } catch { return "atelier"; }
 };
