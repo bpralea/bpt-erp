@@ -111,6 +111,36 @@ schimbul prelungit.
 Exportul de prezență e CSV cu `;` și virgulă la zecimale — se deschide direct
 în Excel-ul românesc, fără import manual.
 
+## Încărcarea dosarului de comandă
+
+Tabul **Lucrări** → *Încarcă dosarul*. Se dă dosarul aşa cum a venit de la
+client (sau o arhivă `.zip`) şi ies fişele, de confirmat înainte de creare.
+
+**Reperele vin din numele fişierelor, nu din textul comenzii.** Desenele sunt
+acolo, se numesc după numărul lor, şi nu depind de cum îşi formatează fiecare
+client comanda. Din PDF se iau doar cantităţile — partea care se poate rata
+fără să strice restul; ce nu se găseşte rămâne gol şi se completează de mână.
+
+Regulile sunt în `src/dosar.js`, fără nimic de browser, ca să poată fi
+încercate direct. Trei capcane rezolvate acolo:
+
+- `148011-A.step`, `148011-A_grosime_15mm_1bucata.DXF` şi `105309-A[1].pdf`
+  sunt acelaşi reper. Contopirea se face pe prefix urmat de `_`, `[` sau `-`,
+  **nu** tăind la primul `_`: există repere care chiar se numesc
+  `BAC_strung_V36A`.
+- Documentul comenzii (`2602953-Dibalex.pdf`) arată ca un reper: cifre,
+  liniuţă, litere. Se deosebeşte prin ce urmează după liniuţă — clientul e un
+  cuvânt, revizia e una-două litere. Prima versiune a regulii arunca toate
+  reperele.
+- ISO 2768, Packing instructions, Paint vin în fiecare dosar şi nu sunt repere.
+
+`.rar` nu se poate desface în browser (format proprietar) — mesajul spune
+explicit să dezarhiveze sau să facă `.zip`, nu o eroare generică.
+
+pdf.js e adus doar când chiar e de citit o comandă, şi e **scos din precache**:
+2,7 MB pe fiecare telefon din hală, pentru ceva ce se face la birou, n-ar avea
+niciun rost.
+
 ## Generatorul de fișe
 
 Tabul **Lucrări**. Fișele vin pe două căi, amândouă ajung în aceeași listă:

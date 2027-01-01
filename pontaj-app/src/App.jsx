@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useMemo, useRef, useCallback } from "react";
 import { sincronizeaza, imbina, citesteCodDinAdresa, areCod, ultimaSinc, dispozitivId } from "./sinc.js";
+import { analizeazaDosar } from "./incarcare.js";
 import { scrieXLSX, descarcaXLSX } from "./xlsx.js";
 import { raportPontaj, raportTimpi, lunaAcum, etichetaLuna } from "./rapoarte.js";
 import { qrSVG } from "./qr.js";
@@ -618,6 +619,46 @@ const nrFise = (n) => {
 
 function Lucrari({ lucrari, setLucrari, arata }) {
   const fis = useRef(null);
+  const fisDosar = useRef(null);
+  const fisFolder = useRef(null);
+  const [propunere, setPropunere] = useState(null);
+  const [ocupat, setOcupat] = useState(false);
+
+  const analizeaza = async (fisiere) => {
+    if (!fisiere.length) return;
+    setOcupat(true);
+    try {
+      const p = await analizeazaDosar(fisiere);
+      setPropunere(p);
+      arata(`${p.repere.length === 1 ? "Un reper găsit" : p.repere.length + " repere găsite"}` +
+            (p.comanda ? ` · comanda ${p.comanda}` : ""));
+    } catch (e) {
+      arata(e?.message || String(e), true);
+    } finally {
+      setOcupat(false);
+      // Acelaşi dosar ales de două ori la rând nu declanşează change dacă nu
+      // golim câmpul — aşa că golim.
+      if (fisDosar.current) fisDosar.current.value = "";
+      if (fisFolder.current) fisFolder.current.value = "";
+    }
+  };
+
+  const confirmaDosar = () => {
+    const comanda = (propunere.comanda || "").trim() || "MANUAL";
+    const client = (propunere.client || "").trim();
+    const fise = propunere.repere.map(r => ({
+      cod: codFisa(comanda, r.reper), oferta: comanda, client, reper: r.reper,
+      numePiesa: r.reper, qty: Number(r.qty) || 1, timpEstimatMin: null,
+      termen: propunere.termen || "",
+    }));
+    setLucrari(p => {
+      const m = new Map(p.map(x => [x.cod, x]));
+      for (const f of fise) m.set(f.cod, f);
+      return [...m.values()];
+    });
+    setPropunere(null);
+    arata(`${nrFise(fise.length)} din comanda ${comanda}`);
+  };
   // O fişă pe reper. Pe unde trece se vede la faţa locului, din postul la care
   // se scanează — nu se scrie dinainte pe hârtie.
   const [nou, setNou] = useState({ client:"", comanda:"", reper:"", qty:"" });
@@ -720,6 +761,81 @@ ${fise.map(l => `<div class="f">${qrSVG(l.cod, 132)}<div class="t">
 
   return (
     <div style={{ display:"flex", flexDirection:"column", gap:16 }}>
+      <div style={S.card}>
+        <div style={S.lbl}>Dosarul comenzii</div>
+        <div style={{ fontSize:13, color:T.muted, marginBottom:14, lineHeight:1.6 }}>
+          Încarcă dosarul aşa cum a venit de la client, sau o arhivă .zip.
+          Reperele le scot din numele desenelor, iar cantităţile din PDF-ul
+          comenzii — pe urmă le confirmi.
+        </div>
+        <input ref={fisDosar} type="file" multiple style={{ display:"none" }}
+          onChange={e => analizeaza([...e.target.files])} />
+        {/* webkitdirectory merge pe calculator; pe telefon butonul al doilea
+            rămâne singura cale, de aia sunt amândouă. */}
+        <input ref={fisFolder} type="file" multiple webkitdirectory="" directory=""
+          style={{ display:"none" }} onChange={e => analizeaza([...e.target.files])} />
+        <div style={{ display:"flex", gap:8, flexWrap:"wrap" }}>
+          <button onClick={() => fisFolder.current?.click()} disabled={ocupat}
+            style={{ ...S.btn(T.accent), flex:"1 1 180px", opacity: ocupat ? .6 : 1 }}>
+            {ocupat ? "Mă uit prin fişiere…" : "↓ Încarcă dosarul"}
+          </button>
+          <button onClick={() => fisDosar.current?.click()} disabled={ocupat}
+            style={{ ...S.btn(T.hover, T.text), flex:"1 1 180px", opacity: ocupat ? .6 : 1 }}>
+            sau alege fişierele
+          </button>
+        </div>
+      </div>
+
+      {propunere && (
+        <div style={{ ...S.card, borderColor:T.accent }}>
+          <div style={S.lbl}>De confirmat</div>
+          <div style={{ display:"grid", gap:10, gridTemplateColumns:"1fr 1fr", marginBottom:12 }}>
+            <input style={S.inp} placeholder="Client" value={propunere.client}
+              onChange={e => setPropunere({ ...propunere, client:e.target.value })} />
+            <input style={S.inp} placeholder="Comandă" value={propunere.comanda}
+              onChange={e => setPropunere({ ...propunere, comanda:e.target.value })} />
+          </div>
+
+          {propunere.avertisment && (
+            <div style={{ fontSize:12, color:T.warn, marginBottom:10, lineHeight:1.6 }}>
+              {propunere.avertisment}
+            </div>
+          )}
+
+          {propunere.repere.map((r, i) => (
+            <div key={r.reper} style={{ display:"flex", gap:10, alignItems:"center",
+                                         padding:"8px 0", borderTop:`1px solid ${T.border}` }}>
+              <div style={{ flex:1, minWidth:0 }}>
+                <div style={{ fontWeight:600 }}>{r.reper}</div>
+                <div style={{ color:T.dim, fontSize:11 }}>
+                  {r.fisiere.join(" · ")}{r.variante.length ? ` · +${r.variante.length} variantă` : ""}
+                </div>
+              </div>
+              <input style={{ ...S.inp, width:78, textAlign:"center", padding:"9px 6px" }}
+                inputMode="numeric" placeholder="buc" value={r.qty}
+                onChange={e => {
+                  const rep = [...propunere.repere];
+                  rep[i] = { ...r, qty: e.target.value };
+                  setPropunere({ ...propunere, repere: rep });
+                }} />
+              <button onClick={() => setPropunere({ ...propunere,
+                        repere: propunere.repere.filter(x => x.reper !== r.reper) })}
+                style={S.mic(T.hover, T.rau)}>✕</button>
+            </div>
+          ))}
+
+          <div style={{ display:"flex", gap:8, marginTop:14 }}>
+            <button onClick={confirmaDosar} disabled={!propunere.repere.length}
+              style={{ ...S.btn(T.accent), opacity: propunere.repere.length ? 1 : .45 }}>
+              Fă {nrFise(propunere.repere.length)}
+            </button>
+            <button onClick={() => setPropunere(null)} style={{ ...S.btn(T.hover, T.dim), width:"auto", padding:"13px 18px" }}>
+              Renunţ
+            </button>
+          </div>
+        </div>
+      )}
+
       <div style={S.card}>
         <div style={S.lbl}>Din aplicația de ofertare</div>
         <div style={{ fontSize:13, color:T.muted, marginBottom:14, lineHeight:1.6 }}>

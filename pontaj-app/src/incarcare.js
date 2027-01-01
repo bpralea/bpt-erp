@@ -1,0 +1,110 @@
+/**
+ * Încărcarea unui dosar de comandă: fişiere alese, un dosar întreg, sau o
+ * arhivă .zip. Desface, clasifică, şi propune fişele.
+ *
+ * Tot ce ţine de browser stă aici; regulile de clasificare stau în dosar.js,
+ * ca să poată fi încercate fără browser.
+ */
+import { unzipSync, strFromU8 } from "fflate";
+import { repereDin, comandaDin, cantitatiDin, termenDin } from "./dosar.js";
+
+const ext = (n) => (String(n).split(".").pop() || "").toLowerCase();
+
+/** Desface .zip-urile din listă; restul fişierelor trec aşa cum sunt. */
+async function desfa(fisiere) {
+  const out = [];
+  for (const f of fisiere) {
+    const cale = f.webkitRelativePath || f.name;
+    if (ext(f.name) === "zip") {
+      try {
+        const intrari = unzipSync(new Uint8Array(await f.arrayBuffer()));
+        for (const [nume, octeti] of Object.entries(intrari)) {
+          if (nume.endsWith("/") || !octeti.length) continue;
+          out.push({ cale: nume, octeti });
+        }
+      } catch {
+        throw new Error(`Nu pot desface arhiva ${f.name}. Dacă e .rar, dezarhiveaz-o întâi și încarcă dosarul.`);
+      }
+    } else if (ext(f.name) === "rar") {
+      // Formatul RAR e proprietar; browserele nu-l pot desface. Nu-l mascăm
+      // într-o eroare generică — omul trebuie să ştie exact ce să facă.
+      throw new Error(
+        "Arhivele .rar nu pot fi deschise în browser. Dezarhiveaz-o pe calculator " +
+        "și încarcă dosarul rezultat, sau fă o arhivă .zip din el."
+      );
+    } else {
+      out.push({ cale, file: f });
+    }
+  }
+  return out;
+}
+
+/** Textul unui PDF, lazy: pdf.js se descarcă doar când chiar e nevoie de el. */
+async function textPDF(intrare) {
+  const pdfjs = await import("pdfjs-dist");
+  const w = await import("pdfjs-dist/build/pdf.worker.mjs?url");
+  pdfjs.GlobalWorkerOptions.workerSrc = w.default;
+  const date = intrare.octeti
+    ? intrare.octeti
+    : new Uint8Array(await intrare.file.arrayBuffer());
+  const doc = await pdfjs.getDocument({ data: date, isEvalSupported: false }).promise;
+  let text = "";
+  for (let i = 1; i <= doc.numPages; i++) {
+    const pag = await doc.getPage(i);
+    const c = await pag.getTextContent();
+    // Refacem rândurile după coordonata Y: getTextContent dă bucăţi răzleţe,
+    // iar cantităţile se citesc pe rând, nu pe bucăţi.
+    const peRanduri = new Map();
+    for (const it of c.items) {
+      if (!it.str) continue;
+      const y = Math.round((it.transform?.[5] ?? 0) / 2) * 2;
+      if (!peRanduri.has(y)) peRanduri.set(y, []);
+      peRanduri.get(y).push([it.transform?.[4] ?? 0, it.str]);
+    }
+    const randuri = [...peRanduri.entries()]
+      .sort((a, b) => b[0] - a[0])
+      .map(([, buc]) => buc.sort((a, b) => a[0] - b[0]).map(x => x[1]).join(" "));
+    text += randuri.join("\n") + "\n";
+  }
+  try { await doc.destroy(); } catch {}
+  return text;
+}
+
+/**
+ * Analizează ce a încărcat omul şi propune fişele.
+ * Întoarce { comanda, client, termen, repere:[{reper, qty, fisiere, variante}],
+ *            aruncate, avertisment }.
+ */
+export async function analizeazaDosar(fisiere) {
+  const intrari = await desfa(fisiere);
+  if (!intrari.length) throw new Error("N-am găsit niciun fişier.");
+
+  const cai = intrari.map(x => x.cale);
+  const { comanda, client } = comandaDin(cai);
+  const repere = repereDin(cai, { comanda });
+  if (!repere.length) {
+    throw new Error(
+      "N-am găsit niciun desen în ce ai încărcat. Aştept fişiere .pdf, .dxf, .step " +
+      "numite după reper — cum sunt în dosarele de la client."
+    );
+  }
+
+  // PDF-ul comenzii: cel al cărui nume poartă numărul comenzii.
+  let text = "", avertisment = "";
+  const candidate = intrari.filter(x => ext(x.cale) === "pdf" &&
+    (comanda ? x.cale.includes(comanda) : /^\d{5,9}[-_ ]/.test(String(x.cale).split(/[\\/]/).pop())));
+  for (const c of candidate) {
+    try { text += await textPDF(c) + "\n"; }
+    catch { avertisment = "N-am putut citi PDF-ul comenzii, deci cantităţile trebuie puse de mână."; }
+  }
+  if (!candidate.length) avertisment = "N-am găsit PDF-ul comenzii, deci cantităţile trebuie puse de mână.";
+
+  const qty = cantitatiDin(text, repere);
+  const termen = termenDin(text);
+
+  return {
+    comanda, client, termen, avertisment,
+    repere: repere.map(r => ({ ...r, qty: qty.get(r.reper) ?? "" })),
+    aruncate: cai.length - repere.reduce((s, r) => s + 1 + r.variante.length, 0),
+  };
+}
