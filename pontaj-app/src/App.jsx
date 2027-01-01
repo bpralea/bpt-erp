@@ -1008,6 +1008,38 @@ ${fise.map(l => `<div class="f">${qrSVG(l.cod, 132)}<div class="t">
 // ─── Registru ────────────────────────────────────────────────────────────────
 function Registru({ pontaje, setPontaje, operatori, sus, numeOp, numePost, prezente, setPrezente }) {
   const [zi, setZi] = useState(azi());
+
+  // Ce s-a lucrat în ziua aleasă, scanare cu scanare. Tabelul de sus spune cât
+  // a stat fiecare; ăsta spune la CE. E primul lucru care se cere când cineva
+  // zice „eu am pontat, de ce nu apare" — şi n-avea rost să se descarce un
+  // Excel pentru asta.
+  const aleZilei = useMemo(() => {
+    const rau = new Set(sus.map(p => p.id));
+    return pontaje
+      .filter(p => ziLocala(p.start) === zi)
+      .sort((a, b) => a.start - b.start)
+      .map(p => ({ ...p, suspect: rau.has(p.id) }));
+  }, [pontaje, zi, sus]);
+
+  // Acelaşi reper lucrat în mai multe reprize se adună, ca să se vadă dintr-o
+  // privire cât a durat piesa, nu câte bucăţi de timp are.
+  const pePiese = useMemo(() => {
+    const m = new Map();
+    for (const p of aleZilei) {
+      const k = p.cod + "¦" + (p.operatie || "");
+      if (!m.has(k)) m.set(k, {
+        cod: p.cod, reper: p.numeReper || p.cod, operatie: p.operatie || "",
+        min: 0, qty: 0, reprize: 0, deschis: false,
+        operatori: new Set(), posturi: new Set(),
+      });
+      const r = m.get(k);
+      if (p.stop) r.min += minute(p.start, p.stop); else r.deschis = true;
+      if (p.qtyBun != null) r.qty += p.qtyBun;
+      r.reprize++; r.operatori.add(p.operatorId); r.posturi.add(p.postId);
+    }
+    return [...m.values()].sort((a, b) => b.min - a.min);
+  }, [aleZilei]);
+
   return (
     <div style={{ display:"flex", flexDirection:"column", gap:16 }}>
       <div style={S.card}>
@@ -1055,6 +1087,63 @@ function Registru({ pontaje, setPontaje, operatori, sus, numeOp, numePost, preze
           Schimbul 1: {SCHIMBURI_DEF[1].start}–{SCHIMBURI_DEF[1].stop} · Schimbul 2: {SCHIMBURI_DEF[2].start}–{SCHIMBURI_DEF[2].stop}.
           Pauza de {SCHIMBURI_DEF[1].pauzaMin} min e inclusă în timpul de lucru şi nu se scade din orele plătite.
         </div>
+      </div>
+
+      <div style={S.card}>
+        <div style={S.lbl}>Piesele la care s-a lucrat</div>
+        {pePiese.length === 0 && (
+          <div style={{ color:T.dim, fontSize:14, paddingTop:6 }}>Nimic pontat în ziua asta.</div>
+        )}
+        {pePiese.map(r => (
+          <div key={r.cod + r.operatie} style={{ padding:"11px 0", borderTop:`1px solid ${T.border}` }}>
+            <div style={{ display:"flex", gap:10, alignItems:"baseline" }}>
+              <div style={{ flex:1, minWidth:0, fontWeight:700 }}>{r.reper}</div>
+              <div style={{ fontWeight:700, fontVariantNumeric:"tabular-nums" }}>
+                {fmtDur(r.min)}{r.deschis && <span style={{ color:T.ok }}> +</span>}
+              </div>
+            </div>
+            <div style={{ color:T.dim, fontSize:11, marginTop:3 }}>
+              {r.operatie && <span style={{ color:T.muted }}>{r.operatie} · </span>}
+              {[...r.posturi].map(numePost).join(", ")} · {[...r.operatori].map(numeOp).join(", ")}
+              {r.qty > 0 ? ` · ${r.qty} buc` : ""}
+              {r.reprize > 1 ? ` · ${r.reprize} reprize` : ""}
+              {r.deschis ? " · în lucru acum" : ""}
+            </div>
+          </div>
+        ))}
+
+        {aleZilei.length > 0 && (
+          <details style={{ marginTop:14 }}>
+            <summary style={{ cursor:"pointer", color:T.dim, fontSize:12 }}>
+              Scanare cu scanare ({aleZilei.length})
+            </summary>
+            <div style={{ marginTop:10 }}>
+              {aleZilei.map(p => (
+                <div key={p.id} style={{ display:"flex", gap:10, alignItems:"baseline",
+                                          padding:"7px 0", borderTop:`1px solid ${T.border}`,
+                                          fontSize:13, opacity: p.suspect ? .65 : 1 }}>
+                  <div style={{ color:T.dim, fontVariantNumeric:"tabular-nums", flexShrink:0 }}>
+                    {fmtOra(p.start)}–{p.stop ? fmtOra(p.stop) : "…"}
+                  </div>
+                  <div style={{ flex:1, minWidth:0 }}>
+                    <div style={{ fontWeight:600 }}>
+                      {p.numeReper || p.cod}
+                      {p.suspect && <span style={{ color:T.warn, fontWeight:700 }}> ⚠</span>}
+                    </div>
+                    <div style={{ color:T.dim, fontSize:11 }}>
+                      {p.operatie ? p.operatie + " · " : ""}{FAZE.find(f => f.id === p.faza)?.nume || p.faza}
+                      {" · "}{numeOp(p.operatorId)} · {numePost(p.postId)}
+                      {p.qtyBun != null ? ` · ${p.qtyBun} buc` : ""}
+                    </div>
+                  </div>
+                  <div style={{ color:T.muted, fontVariantNumeric:"tabular-nums", flexShrink:0 }}>
+                    {p.stop ? fmtDur(minute(p.start, p.stop)) : ""}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </details>
+        )}
       </div>
 
       {sus.length > 0 && (
