@@ -68,26 +68,83 @@ const S = {
 };
 
 // ─── Scanner ─────────────────────────────────────────────────────────────────
+// Două căi de citire, alese după ce are browserul:
+//
+//  1. BarcodeDetector — nativ, rapid, nu costă nimic la descărcare. E în Chrome
+//     pe Android, adică pe aproape toate telefoanele din atelier.
+//  2. jsQR — de rezervă, pentru Safari pe iPhone, care nu are BarcodeDetector.
+//     Se descarcă DOAR acolo unde lipseşte primul (import dinamic => bucată
+//     separată la build), deci telefoanele Android nu plătesc pentru el.
+//
+// Decodarea cu jsQR e în JavaScript şi ţine câteva zeci de milisecunde pe cadru,
+// deci nu o pornim la fiecare cadru: o dată la ~120 ms e mai mult decât suficient
+// pentru un om care ţine telefonul în faţa unei fişe, şi nu încinge bateria.
+const PAS_DECODARE_MS = 120;
+const LAT_DECODARE = 480;   // cadrul se micşorează înainte de decodare: mai rapid, la fel de sigur
+
 function Scanner({ onCod, onClose }) {
   const vid = useRef(null);
   const [err, setErr] = useState(null);
+  const [incarca, setIncarca] = useState(false);
   useEffect(() => {
     let oprit = false, stream = null;
     (async () => {
-      if (!("BarcodeDetector" in window)) {
-        setErr("Browserul acesta nu poate scana. Tastează codul scris pe fișă."); return;
-      }
       try {
         stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" } });
+        if (oprit) { stream.getTracks().forEach(t => t.stop()); return; }
         if (vid.current) { vid.current.srcObject = stream; await vid.current.play(); }
-        const det = new window.BarcodeDetector({ formats: ["qr_code"] });
-        const tick = async () => {
-          if (oprit || !vid.current) return;
-          try { const r = await det.detect(vid.current); if (r?.length) return onCod(r[0].rawValue); } catch {}
+      } catch (e) {
+        setErr("Nu pot porni camera: " + (e?.message || e) +
+               ". Dacă e prima dată, acceptă accesul la cameră. Altfel, tastează codul de pe fișă.");
+        return;
+      }
+
+      if ("BarcodeDetector" in window) {
+        let det;
+        try { det = new window.BarcodeDetector({ formats: ["qr_code"] }); }
+        catch { det = null; }
+        if (det) {
+          const tick = async () => {
+            if (oprit || !vid.current) return;
+            try { const r = await det.detect(vid.current); if (r?.length) return onCod(r[0].rawValue); } catch {}
+            requestAnimationFrame(tick);
+          };
           requestAnimationFrame(tick);
-        };
-        requestAnimationFrame(tick);
-      } catch (e) { setErr("Nu pot porni camera: " + (e.message || e)); }
+          return;
+        }
+      }
+
+      // Safari / iPhone: aducem decodorul şi citim cadrele printr-un canvas.
+      let jsQR;
+      setIncarca(true);
+      try { jsQR = (await import("jsqr")).default; }
+      catch {
+        setErr("Nu pot încărca cititorul de coduri. Tastează codul scris pe fișă.");
+        return;
+      } finally { setIncarca(false); }
+      if (oprit) return;
+
+      const cv = document.createElement("canvas");
+      const cx = cv.getContext("2d", { willReadFrequently: true });
+      const tick = () => {
+        if (oprit || !vid.current) return;
+        const v = vid.current;
+        if (v.readyState >= 2 && v.videoWidth) {
+          const k = Math.min(1, LAT_DECODARE / v.videoWidth);
+          cv.width = Math.round(v.videoWidth * k);
+          cv.height = Math.round(v.videoHeight * k);
+          cx.drawImage(v, 0, 0, cv.width, cv.height);
+          try {
+            const px = cx.getImageData(0, 0, cv.width, cv.height);
+            // inversionAttempts: codul e negru pe alb pe fişa tipărită, dar "attemptBoth"
+            // prinde şi fişa fotocopiată prost sau citită de pe un ecran.
+            const r = jsQR(px.data, px.width, px.height, { inversionAttempts: "attemptBoth" });
+            if (r?.data) return onCod(r.data);
+          } catch {}
+        }
+        setTimeout(tick, PAS_DECODARE_MS);
+      };
+      tick();
     })();
     return () => { oprit = true; stream?.getTracks().forEach(t => t.stop()); };
   }, [onCod]);
@@ -95,8 +152,11 @@ function Scanner({ onCod, onClose }) {
     <div style={{ position:"fixed", inset:0, background:"rgba(0,0,0,.9)", zIndex:900, display:"flex",
                   flexDirection:"column", alignItems:"center", justifyContent:"center", gap:18, padding:20 }}>
       {err ? <div style={{ color:"#fff", fontSize:16, textAlign:"center", maxWidth:380 }}>{err}</div>
-           : <video ref={vid} playsInline muted style={{ width:"min(92vw,480px)", borderRadius:14, background:"#000" }} />}
-      <div style={{ color:"#aab", fontSize:14 }}>Îndreaptă camera spre codul de pe fișă</div>
+           : <video ref={vid} playsInline autoPlay muted
+                    style={{ width:"min(92vw,480px)", borderRadius:14, background:"#000" }} />}
+      <div style={{ color:"#aab", fontSize:14 }}>
+        {incarca ? "Se pregătește cititorul…" : "Îndreaptă camera spre codul de pe fișă"}
+      </div>
       <button onClick={onClose} style={{ ...S.btn(T.hover, T.text), width:"auto", padding:"14px 40px" }}>Închide</button>
     </div>
   );
@@ -336,7 +396,7 @@ function Lucrari({ lucrari, setLucrari, arata }) {
  .t{flex:1;min-width:0} .n{font-size:13pt;font-weight:700;margin:0 0 1mm}
  .o{font-size:11pt;text-transform:uppercase;letter-spacing:.5pt;margin:0 0 2mm}
  .m{font-size:8pt;color:#555;margin:0;word-break:break-all}</style></head><body><div class="g">
-${lucrari.map(l => `<div class="f">${qrSVG(l.cod, 96)}<div class="t">
+${lucrari.map(l => `<div class="f">${qrSVG(l.cod, 132)}<div class="t">
 <p class="n">${String(l.numePiesa).replace(/</g,"&lt;")}</p><p class="o">${String(l.operatie).replace(/</g,"&lt;")}</p>
 <p class="m">${l.qty} buc${l.client ? " · " + String(l.client).replace(/</g,"&lt;") : ""}</p>
 <p class="m">${l.cod.replace(/</g,"&lt;")}</p></div></div>`).join("")}
