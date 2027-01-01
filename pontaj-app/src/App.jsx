@@ -50,6 +50,47 @@ const useInstalabil = () => {
   return [gata, instaleaza];
 };
 
+// Pe iPhone, Apple nu permite niciun buton de instalare în pagină: singura cale
+// e Share -> „Add to Home Screen". Nimeni nu ghicește asta, deci o arătăm — dar
+// doar pe iOS, doar în Safari şi doar cât timp aplicația NU e deja instalată.
+const esteIOS = () => {
+  if (typeof navigator === "undefined") return false;
+  const ua = navigator.userAgent || "";
+  // iPadOS se dă drept Mac, îl prindem după ecranul tactil.
+  return /iPad|iPhone|iPod/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1);
+};
+const esteInstalata = () => {
+  try {
+    return window.navigator.standalone === true ||
+           window.matchMedia("(display-mode: standalone)").matches;
+  } catch { return false; }
+};
+// Chrome/Firefox pe iOS nu au „Add to Home Screen" — acolo sfatul ar fi greşit.
+const esteSafariIOS = () => esteIOS() && !/CriOS|FxiOS|EdgiOS|OPiOS/.test(navigator.userAgent || "");
+
+const CHEIE_SFAT = "bptp_sfat_instalare";
+
+function SfatInstalareIOS() {
+  const [ascuns, setAscuns] = useState(() => {
+    try { return localStorage.getItem(CHEIE_SFAT) === "1"; } catch { return false; }
+  });
+  if (ascuns || !esteSafariIOS() || esteInstalata()) return null;
+  return (
+    <div style={{ ...S.card, borderColor:T.accent, background:`${T.accent}12`,
+                  display:"flex", gap:12, alignItems:"flex-start", marginBottom:16 }}>
+      <div style={{ flex:1, minWidth:0, fontSize:13, lineHeight:1.65, color:T.muted }}>
+        <div style={{ fontWeight:800, color:T.text, marginBottom:4 }}>Pune-o pe ecranul telefonului</div>
+        Apasă <b style={{ color:T.text }}>Share</b> (pătratul cu săgeată în sus, jos în bara Safari),
+        derulează şi alege <b style={{ color:T.text }}>Add to Home Screen</b>.
+        Se deschide pe tot ecranul şi merge şi fără internet.
+      </div>
+      <button
+        onClick={() => { try { localStorage.setItem(CHEIE_SFAT, "1"); } catch {} setAscuns(true); }}
+        style={{ ...S.mic(T.hover, T.dim), flexShrink:0 }}>✕</button>
+    </div>
+  );
+}
+
 const fmtDur = (m) => {
   const t = Math.round(m);
   return t < 60 ? `${t} min` : `${Math.floor(t / 60)}h ${String(t % 60).padStart(2, "0")}m`;
@@ -229,8 +270,10 @@ export default function App() {
 
   return (
     <div style={{ fontFamily:"system-ui,-apple-system,'Segoe UI',sans-serif", background:T.bg,
-                  minHeight:"100vh", color:T.text, paddingBottom:30 }}>
-      <div style={{ borderBottom:`1px solid ${T.border}`, padding:"14px 18px", display:"flex",
+                  minHeight:"100vh", color:T.text,
+                  paddingBottom:"calc(30px + env(safe-area-inset-bottom))" }}>
+      <div style={{ borderBottom:`1px solid ${T.border}`,
+                    padding:"calc(14px + env(safe-area-inset-top)) 18px 14px", display:"flex",
                     alignItems:"center", gap:14, background:T.panel, position:"sticky", top:0, zIndex:50 }}>
         <div style={{ width:34, height:34, borderRadius:8, background:T.accent, display:"flex",
                       alignItems:"center", justifyContent:"center", fontWeight:800, fontSize:17 }}>B</div>
@@ -272,6 +315,7 @@ export default function App() {
       )}
 
       <div style={{ padding:18, maxWidth:680 }}>
+        <SfatInstalareIOS />
         {(mod === "atelier" || ecran === "terminal") && <Terminal {...{ pontaje, setPontaje, lucrari, operatori, posturi,
           operatorId, setOperatorId, postId, setPostId, arata, numeOp, numePost, lucrareaLui,
           prezente, setPrezente }} />}

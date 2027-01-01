@@ -13,7 +13,10 @@
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
     <!-- iPhone nu citește manifest-ul: are nevoie de meta-urile lui ca să pornească pe tot ecranul -->
     <meta name="apple-mobile-web-app-capable" content="yes" />
-    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <!-- 'black', nu 'black-translucent': cu translucent, iOS aseaza continutul SUB
+         ceas si baterie, iar antetul aplicatiei instalate ajunge pe jumatate ascuns.
+         In plus punem si padding din safe-area in antet, ca plasa de siguranta. -->
+    <meta name="apple-mobile-web-app-status-bar-style" content="black" />
     <meta name="apple-mobile-web-app-title" content="Pontaj" />
     <meta name="mobile-web-app-capable" content="yes" />
 
