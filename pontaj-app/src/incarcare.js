@@ -146,5 +146,60 @@ export async function desenComanda(intrari, fise) {
     throw new Error("N-am putut pune codul pe niciun desen. " +
       (fara.length ? "Lipsesc PDF-urile pentru: " + fara.join(", ") : ""));
   }
-  return { zip: zipSync(iesire, { level: 6 }), puse: Object.keys(iesire).length, fara };
+  const nume = Object.keys(iesire);
+  return {
+    puse: nume.length, fara,
+    fisiere: iesire,
+    zip: () => zipSync(iesire, { level: 6 }),
+    // Un singur document cu toate desenele: aşa se trimite o dată la
+    // imprimantă, nu fişier cu fişier dintr-o arhivă dezarhivată de mână.
+    // Fiecare pagină îşi păstrează mărimea ei, deci un A2 şi un A4 pot sta
+    // în acelaşi teanc fără să se deformeze.
+    unite: async () => {
+      const { PDFDocument } = await import("pdf-lib");
+      const tot = await PDFDocument.create();
+      for (const n of nume.sort()) {
+        const d = await PDFDocument.load(iesire[n]);
+        const pagini = await tot.copyPages(d, d.getPageIndices());
+        for (const pg of pagini) tot.addPage(pg);
+      }
+      return await tot.save();
+    },
+  };
+}
+
+/** Browserul ştie să scrie într-un dosar ales de om? (Chrome/Edge pe calculator) */
+export const poateScrieInDosar = () =>
+  typeof window !== "undefined" && typeof window.showDirectoryPicker === "function";
+
+/**
+ * Scrie desenele ştampilate direct în dosarul comenzii, de pe calculator.
+ *
+ * Numele sunt „<reper>-QR.pdf", nu „<reper>.pdf": desenul original al
+ * clientului nu se atinge niciodată. Dacă cineva vrea totuşi să-l înlocuiască,
+ * o face el, ştiind ce face.
+ */
+export async function scrieInDosar(fisiere) {
+  if (!poateScrieInDosar()) {
+    throw new Error("Browserul ăsta nu poate scrie în dosare. Merge în Chrome sau Edge, pe calculator.");
+  }
+  let dosar;
+  try {
+    dosar = await window.showDirectoryPicker({ mode: "readwrite", id: "comenzi-bpt" });
+  } catch {
+    return { scrise: 0, anulat: true };   // a închis fereastra; nu e eroare
+  }
+  if (dosar.queryPermission && await dosar.queryPermission({ mode: "readwrite" }) !== "granted") {
+    const p = await dosar.requestPermission({ mode: "readwrite" });
+    if (p !== "granted") throw new Error("N-ai dat voie să scriu în dosarul ales.");
+  }
+  let scrise = 0;
+  for (const [nume, octeti] of Object.entries(fisiere)) {
+    const f = await dosar.getFileHandle(nume, { create: true });
+    const w = await f.createWritable();
+    await w.write(octeti);
+    await w.close();
+    scrise++;
+  }
+  return { scrise, dosar: dosar.name };
 }

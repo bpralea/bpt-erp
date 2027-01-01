@@ -164,8 +164,20 @@ telefon. Proporţional, rămâne pe la 18–25 mm după orice reducere uniformă
 Sub cod stă un fundal alb cu chenar subţire: desenele au linii peste tot, iar
 un QR peste linii nu se citeşte.
 
-Verificat cap-coadă pe desenul real `148011-A.pdf` (A2): ştampilat, randat la
-200 dpi, decodat înapoi — acelaşi cod.
+Trei feluri de a le scoate, fiindcă „unde le dau print" şi „unde se salvează"
+sunt întrebări diferite:
+
+- **de tipărit** — toate desenele într-un singur document, deschis într-o filă
+  nouă. Se apasă Print acolo. Fiecare pagină îşi păstrează mărimea ei, deci un
+  A2 şi un A3 stau în acelaşi teanc fără să se deformeze.
+- **în dosarul comenzii** — scrie direct lângă originale, pe calculator, ca
+  `<reper>-QR.pdf`. Desenul clientului nu se atinge niciodată. Cere Chrome sau
+  Edge pe calculator (`showDirectoryPicker`); butonul nici nu apare altundeva.
+- **zip** — fişiere separate.
+
+Verificat cap-coadă pe desenele reale ale comenzii 2602953: ştampilate din
+aplicaţie, unite, randate la 200 dpi şi decodate înapoi — pagina 1 (A2) dă
+`BPT|2602953|148011-A`, pagina 2 (A3) dă `BPT|2602953|148013-A`.
 
 ## Generatorul de fișe
 
