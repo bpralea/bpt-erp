@@ -357,9 +357,25 @@ function Terminal({ pontaje, setPontaje, lucrari, operatori, posturi, operatorId
 }
 
 // ─── Lucrări: importate din ofertare sau scrise de mână ──────────────────────
+const OPERATII = ["debitare","strunjire","frezare","găurire+filetare","finisare","tratament","control"];
+const FARA_CLIENT = "Fără client";
+const FARA_COMANDA = "Fără comandă";
+const esc = (s) => String(s ?? "").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;");
+
+// Româna cere „1 fișă", „3 fișe", dar „21 de fișe" — regula lui „de" peste 19,
+// pe ultimele două cifre. Scris o dată aici, ca să nu apară „1 fișe" prin interfață.
+const nrFise = (n) => {
+  const r = n % 100;
+  if (n === 1) return "1 fișă";
+  return (r === 0 || r > 19) ? `${n} de fișe` : `${n} fișe`;
+};
+
 function Lucrari({ lucrari, setLucrari, arata }) {
   const fis = useRef(null);
-  const [nou, setNou] = useState({ reper:"", operatie:"frezare", qty:"", oferta:"" });
+  // Un reper trece de obicei prin mai multe posturi, deci se adaugă mai multe
+  // operații deodată: altfel ar însemna patru completări pentru același desen.
+  const [nou, setNou] = useState({ client:"", comanda:"", reper:"", qty:"", operatii:["frezare","control"] });
+  const [inchise, setInchise] = useState({});
 
   const importa = async (f) => {
     if (!f) return;
@@ -375,35 +391,101 @@ function Lucrari({ lucrari, setLucrari, arata }) {
     } catch (e) { arata(e.message || String(e), true); }
   };
 
+  // Clienții și comenzile deja folosite, ca sugestii: altfel „Dibalex" devine
+  // „dibalex" şi „DIBALEX" pe trei fişe diferite, şi gruparea se rupe.
+  const clientiCunoscuti = useMemo(
+    () => [...new Set(lucrari.map(l => (l.client || "").trim()).filter(Boolean))].sort(), [lucrari]);
+  const comenziCunoscute = useMemo(() => {
+    const c = (nou.client || "").trim().toLowerCase();
+    return [...new Set(lucrari
+      .filter(l => !c || (l.client || "").trim().toLowerCase() === c)
+      .map(l => (l.oferta || "").trim())
+      .filter(v => v && v !== "MANUAL"))].sort();
+  }, [lucrari, nou.client]);
+
+  const comutaOp = (op) => setNou(n => ({
+    ...n, operatii: n.operatii.includes(op) ? n.operatii.filter(x => x !== op) : [...n.operatii, op],
+  }));
+
   const adauga = () => {
-    if (!nou.reper.trim()) return arata("Scrie numărul reperului", true);
-    const of = nou.oferta.trim() || "MANUAL";
-    const cod = codFisa(of, nou.reper.trim(), nou.operatie);
-    setLucrari(p => [...p.filter(x => x.cod !== cod), {
-      cod, oferta: of, reper: nou.reper.trim(), operatie: nou.operatie,
-      numePiesa: nou.reper.trim(), qty: Number(nou.qty) || 1, timpEstimatMin: null, client:"", termen:"",
-    }]);
+    const reper = nou.reper.trim();
+    if (!reper) return arata("Scrie numărul reperului sau al desenului", true);
+    if (!nou.operatii.length) return arata("Bifează măcar o operație", true);
+
+    const comanda = nou.comanda.trim() || "MANUAL";
+    const client  = nou.client.trim();
+    const qty     = Number(nou.qty) || 1;
+
+    const existente = new Set(lucrari.map(l => l.cod));
+    const fise = nou.operatii.map(op => ({
+      cod: codFisa(comanda, reper, op),
+      oferta: comanda, client, reper, operatie: op,
+      numePiesa: reper, qty, timpEstimatMin: null, termen: "",
+    }));
+    const dejaAvem = fise.filter(f => existente.has(f.cod)).length;
+
+    setLucrari(p => {
+      const m = new Map(p.map(x => [x.cod, x]));
+      for (const f of fise) m.set(f.cod, f);
+      return [...m.values()];
+    });
     setNou({ ...nou, reper:"", qty:"" });
-    arata("Adăugat");
+    arata(dejaAvem
+      ? `${nrFise(fise.length)} · ${dejaAvem} actualizate`
+      : `${nrFise(fise.length)}, gata de tipărit`);
   };
 
-  const tipareste = () => {
-    if (!lucrari.length) return arata("Nicio lucrare de tipărit", true);
-    const html = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>Fișe de lucru</title><style>
+  // client -> comandă -> fișe. Gruparea se face pe câmpuri, nu pe cod, ca să
+  // arate la fel şi lucrările venite din ofertare, şi cele adăugate de mână.
+  const grupe = useMemo(() => {
+    const perClient = new Map();
+    for (const l of lucrari) {
+      const c = (l.client || "").trim() || FARA_CLIENT;
+      const o = (l.oferta || "").trim();
+      const com = (!o || o === "MANUAL") ? FARA_COMANDA : o;
+      if (!perClient.has(c)) perClient.set(c, new Map());
+      const m = perClient.get(c);
+      if (!m.has(com)) m.set(com, []);
+      m.get(com).push(l);
+    }
+    const ordine = (a, b) => a[0] === FARA_CLIENT ? 1 : b[0] === FARA_CLIENT ? -1 : a[0].localeCompare(b[0], "ro");
+    return [...perClient.entries()].sort(ordine).map(([client, m]) => ({
+      client,
+      total: [...m.values()].reduce((s, v) => s + v.length, 0),
+      comenzi: [...m.entries()]
+        .sort((a, b) => a[0] === FARA_COMANDA ? 1 : b[0] === FARA_COMANDA ? -1 : b[0].localeCompare(a[0], "ro"))
+        .map(([comanda, fise]) => ({ comanda, fise })),
+    }));
+  }, [lucrari]);
+
+  const tipareste = (fise, titlu) => {
+    if (!fise.length) return arata("Nicio fișă de tipărit", true);
+    const html = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>Fișe de lucru${titlu ? " — " + esc(titlu) : ""}</title><style>
  @page{size:A4;margin:10mm} body{font-family:system-ui,sans-serif;margin:0}
+ h1{font-size:12pt;margin:0 0 4mm;font-weight:700}
+ h1 span{font-weight:400;color:#555}
  .g{display:grid;grid-template-columns:1fr 1fr;gap:6mm}
  .f{border:1px solid #333;border-radius:3mm;padding:4mm;display:flex;gap:4mm;align-items:center;break-inside:avoid}
  .t{flex:1;min-width:0} .n{font-size:13pt;font-weight:700;margin:0 0 1mm}
  .o{font-size:11pt;text-transform:uppercase;letter-spacing:.5pt;margin:0 0 2mm}
- .m{font-size:8pt;color:#555;margin:0;word-break:break-all}</style></head><body><div class="g">
-${lucrari.map(l => `<div class="f">${qrSVG(l.cod, 132)}<div class="t">
-<p class="n">${String(l.numePiesa).replace(/</g,"&lt;")}</p><p class="o">${String(l.operatie).replace(/</g,"&lt;")}</p>
-<p class="m">${l.qty} buc${l.client ? " · " + String(l.client).replace(/</g,"&lt;") : ""}</p>
-<p class="m">${l.cod.replace(/</g,"&lt;")}</p></div></div>`).join("")}
+ .m{font-size:8pt;color:#555;margin:0;word-break:break-all}</style></head><body>
+${titlu ? `<h1>${esc(titlu)} <span>· ${nrFise(fise.length)} · ${new Date().toLocaleDateString("ro-RO")}</span></h1>` : ""}
+<div class="g">
+${fise.map(l => `<div class="f">${qrSVG(l.cod, 132)}<div class="t">
+<p class="n">${esc(l.numePiesa)}</p><p class="o">${esc(l.operatie)}</p>
+<p class="m">${l.qty} buc${l.client ? " · " + esc(l.client) : ""}${l.oferta && l.oferta !== "MANUAL" ? " · com. " + esc(l.oferta) : ""}</p>
+<p class="m">${esc(l.cod)}</p></div></div>`).join("")}
 </div><script>window.onload=()=>window.print()</script></body></html>`;
     const w = window.open("", "_blank");
     if (!w) return arata("Permite ferestrele pop-up ca să poți tipări", true);
     w.document.write(html); w.document.close();
+  };
+
+  const stergeGrup = (fise, eticheta) => {
+    if (!confirm(`Ștergi ${nrFise(fise.length)} de la ${eticheta}?`)) return;
+    const set = new Set(fise.map(f => f.cod));
+    setLucrari(p => p.filter(x => !set.has(x.cod)));
+    arata(`${nrFise(fise.length)} șterse`);
   };
 
   return (
@@ -419,45 +501,98 @@ ${lucrari.map(l => `<div class="f">${qrSVG(l.cod, 132)}<div class="t">
       </div>
 
       <div style={S.card}>
-        <div style={S.lbl}>Sau adaugă de mână</div>
+        <div style={S.lbl}>Generator de fișe — un QR pentru fiecare reper și operație</div>
         <div style={{ display:"grid", gap:10, gridTemplateColumns:"1fr 1fr" }}>
-          <input style={S.inp} placeholder="Reper (ex. 98350-A)" value={nou.reper}
-            onChange={e => setNou({ ...nou, reper:e.target.value })} />
-          <select style={S.inp} value={nou.operatie} onChange={e => setNou({ ...nou, operatie:e.target.value })}>
-            {["debitare","strunjire","frezare","finisare","tratament","control"].map(o =>
-              <option key={o} value={o}>{o}</option>)}
-          </select>
+          <input style={S.inp} placeholder="Client" list="dl-clienti" value={nou.client}
+            onChange={e => setNou({ ...nou, client:e.target.value })} />
+          <input style={S.inp} placeholder="Comandă" list="dl-comenzi" value={nou.comanda}
+            onChange={e => setNou({ ...nou, comanda:e.target.value })} />
+          <datalist id="dl-clienti">{clientiCunoscuti.map(c => <option key={c} value={c} />)}</datalist>
+          <datalist id="dl-comenzi">{comenziCunoscute.map(c => <option key={c} value={c} />)}</datalist>
+          <input style={S.inp} placeholder="Reper / desen" value={nou.reper}
+            onChange={e => setNou({ ...nou, reper:e.target.value })}
+            onKeyDown={e => e.key === "Enter" && adauga()} />
           <input style={S.inp} inputMode="numeric" placeholder="Bucăți" value={nou.qty}
-            onChange={e => setNou({ ...nou, qty:e.target.value })} />
-          <input style={S.inp} placeholder="Comandă (opțional)" value={nou.oferta}
-            onChange={e => setNou({ ...nou, oferta:e.target.value })} />
+            onChange={e => setNou({ ...nou, qty:e.target.value })}
+            onKeyDown={e => e.key === "Enter" && adauga()} />
         </div>
-        <button onClick={adauga} style={{ ...S.btn(T.hover, T.text), marginTop:12 }}>+ Adaugă</button>
+
+        <div style={{ ...S.lbl, marginTop:16 }}>Operații — o fișă pentru fiecare</div>
+        <div style={{ display:"flex", flexWrap:"wrap", gap:8 }}>
+          {OPERATII.map(op => {
+            const pus = nou.operatii.includes(op);
+            return (
+              <button key={op} onClick={() => comutaOp(op)}
+                style={{ ...S.mic(pus ? T.accent : T.hover, pus ? "#fff" : T.muted),
+                         border: `1px solid ${pus ? T.accent : T.border}` }}>
+                {pus ? "✓ " : ""}{op}
+              </button>
+            );
+          })}
+        </div>
+
+        <button onClick={adauga} style={{ ...S.btn(T.accent), marginTop:14 }}>
+          + Generează {nou.operatii.length ? nrFise(nou.operatii.length) : "fișele"}
+        </button>
       </div>
 
       <div style={S.card}>
-        <div style={{ display:"flex", justifyContent:"space-between", alignItems:"center", marginBottom:12 }}>
-          <div style={S.lbl}>{lucrari.length} lucrări</div>
+        <div style={{ display:"flex", justifyContent:"space-between", alignItems:"center", marginBottom:4 }}>
+          <div style={S.lbl}>{nrFise(lucrari.length)}, pe client și comandă</div>
           {lucrari.length > 0 && (
-            <div style={{ display:"flex", gap:8 }}>
-              <button onClick={tipareste} style={S.mic(T.accent)}>🖨 Tipărește fișele</button>
-              <button onClick={() => confirm("Ștergi toate lucrările?") && setLucrari([])}
-                style={S.mic(T.hover, T.rau)}>Golește</button>
-            </div>
+            <button onClick={() => confirm("Ștergi toate fișele?") && setLucrari([])}
+              style={S.mic(T.hover, T.rau)}>Golește tot</button>
           )}
         </div>
-        {lucrari.slice(0, 40).map(l => (
-          <div key={l.cod} style={{ display:"flex", gap:12, alignItems:"center",
-                                     padding:"9px 0", borderTop:`1px solid ${T.border}` }}>
-            <div style={{ flex:1, minWidth:0 }}>
-              <div style={{ fontWeight:600 }}>{l.numePiesa}</div>
-              <div style={{ color:T.dim, fontSize:11 }}>{l.operatie} · {l.qty} buc{l.oferta ? ` · ${l.oferta}` : ""}</div>
+
+        {grupe.length === 0 && <div style={{ color:T.dim, fontSize:14, paddingTop:8 }}>Nicio fișă încă.</div>}
+
+        {grupe.map(g => (
+          <div key={g.client} style={{ borderTop:`1px solid ${T.border}`, paddingTop:12, marginTop:12 }}>
+            <div style={{ display:"flex", alignItems:"center", gap:10, marginBottom:8 }}>
+              <div style={{ flex:1, minWidth:0, fontWeight:800, fontSize:15,
+                            color: g.client === FARA_CLIENT ? T.dim : T.text }}>
+                {g.client}
+                <span style={{ color:T.dim, fontWeight:500, fontSize:12 }}> · {nrFise(g.total)}</span>
+              </div>
+              <button onClick={() => tipareste(g.comenzi.flatMap(c => c.fise), g.client)}
+                style={S.mic(T.hover, T.muted)}>🖨 tot clientul</button>
             </div>
-            <div style={{ flexShrink:0 }} dangerouslySetInnerHTML={{ __html: qrSVG(l.cod, 44, 2) }} />
+
+            {g.comenzi.map(c => {
+              const cheie = g.client + "¦" + c.comanda;
+              const inchis = inchise[cheie];
+              return (
+                <div key={cheie} style={{ marginLeft:4, marginBottom:8, borderLeft:`2px solid ${T.border}`, paddingLeft:12 }}>
+                  <div style={{ display:"flex", alignItems:"center", gap:8, padding:"5px 0" }}>
+                    <div onClick={() => setInchise(s => ({ ...s, [cheie]: !inchis }))}
+                         style={{ flex:1, minWidth:0, cursor:"pointer", display:"flex", alignItems:"center", gap:7 }}>
+                      <span style={{ color:T.dim, fontSize:11 }}>{inchis ? "▸" : "▾"}</span>
+                      <span style={{ fontWeight:600, fontSize:14,
+                                     color: c.comanda === FARA_COMANDA ? T.dim : T.text }}>{c.comanda}</span>
+                      <span style={{ color:T.dim, fontSize:12 }}>{nrFise(c.fise.length)}</span>
+                    </div>
+                    <button onClick={() => tipareste(c.fise, `${g.client} · ${c.comanda}`)}
+                      style={S.mic(T.accent)}>🖨</button>
+                    <button onClick={() => stergeGrup(c.fise, `${g.client} · ${c.comanda}`)}
+                      style={S.mic(T.hover, T.rau)}>✕</button>
+                  </div>
+
+                  {!inchis && c.fise.map(l => (
+                    <div key={l.cod} style={{ display:"flex", gap:12, alignItems:"center",
+                                               padding:"7px 0", borderTop:`1px solid ${T.border}` }}>
+                      <div style={{ flex:1, minWidth:0 }}>
+                        <div style={{ fontWeight:600, fontSize:14 }}>{l.numePiesa}</div>
+                        <div style={{ color:T.dim, fontSize:11 }}>{l.operatie} · {l.qty} buc</div>
+                      </div>
+                      <div style={{ flexShrink:0 }} dangerouslySetInnerHTML={{ __html: qrSVG(l.cod, 44, 2) }} />
+                    </div>
+                  ))}
+                </div>
+              );
+            })}
           </div>
         ))}
-        {lucrari.length === 0 && <div style={{ color:T.dim, fontSize:14 }}>Nicio lucrare încă.</div>}
-        {lucrari.length > 40 && <div style={{ color:T.dim, fontSize:12, paddingTop:10 }}>…și încă {lucrari.length-40}</div>}
       </div>
     </div>
   );

@@ -9,6 +9,24 @@ folder; se construiește și se deployează independent.
 Proiect nou, din același repo, cu **Root Directory = `pontaj-app`**.
 Framework: Vite. Restul se detectează singur.
 
+## Generatorul de fișe
+
+Tabul **Lucrări**. Fișele vin pe două căi, amândouă ajung în aceeași listă:
+
+1. **Din ofertare** — butonul *Încarcă lucrări*, cu `lucrari-*.json`.
+2. **De mână** — client, comandă, reper/desen, bucăți, apoi se bifează
+   operațiile. Se generează **o fișă cu QR pentru fiecare operație bifată**,
+   fiindcă reperul trece prin posturi diferite şi fiecare trecere se ponteaza
+   separat.
+
+Lista e grupată **client → comandă**, iar tipărirea se face pe grup: o comandă
+sau tot clientul. Așa nu mai scoți 60 de fișe ca să ajungi la 4.
+
+Codul e `BPT|comandă|reper|operație`. Clientul nu intră în cod — e pe fișă ca
+text şi în grupare. Codurile se pot repeta doar dacă doi clienți au aceeaşi
+comandă **şi** acelaşi număr de desen; adăugarea peste un cod existent îl
+actualizează, nu creează duplicat.
+
 ## Instalare pe telefon / tabletă (PWA)
 
 Aplicaţia se instalează din browser, fără magazin de aplicaţii.
