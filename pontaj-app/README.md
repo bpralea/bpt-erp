@@ -9,6 +9,44 @@ folder; se construiește și se deployează independent.
 Proiect nou, din același repo, cu **Root Directory = `pontaj-app`**.
 Framework: Vite. Restul se detectează singur.
 
+## Două moduri, după cine ține telefonul
+
+Fiecare dispozitiv are un rol, ținut local:
+
+- **atelier** (implicit) — doar Terminalul. Fără bară de navigare. Atât le
+  trebuie operatorilor, iar *Golește tot* nu mai e la două apăsări de ei.
+- **birou** — tot: Lucrări, Registru, Export.
+
+Deblocarea se face deschizând linkul cu `#birou` la coadă, **o singură dată**.
+Dispozitivul ține minte, deci merge și după instalarea pe ecranul principal,
+care pornește de la `/` fără hash. Întoarcerea se face din butonul
+*→ mod atelier*. Fără parolă, intenționat: ne apărăm de apăsat din greșeală,
+nu de rău intenționat.
+
+## Prezență vs. pontaj pe lucrare
+
+Sunt **două lucruri diferite, ținute separat**, și asta contează:
+
+| | ce e | la ce folosește |
+|---|---|---|
+| **Prezență** (`bptp_prezente`) | Sosire → Plecare | orele plătite |
+| **Pontaj pe fișă** (`bptp_pontaje`) | scanare la început/sfârșit de operație | calibrarea ofertării |
+
+Amestecate, o zi de 8 ore ar intra în media unui reper și ar învăța modelul un
+timp care nu s-a întâmplat. De aceea prezența **nu** e o fază în plus în
+`FAZE`, ci propriul ei depozit.
+
+Diferența dintre ele e informația utilă, coloana **Nealocat** din Registru:
+omul e în hală de la 06:00, dar prima fișă pornește la 06:25. Sfertul ăla de
+oră e reglaj, scule, curățenie — timp plătit care nu apare pe nicio lucrare.
+
+O prezență deschisă peste noapte (a uitat Plecare) e marcată *DE VERIFICAT* și
+**nu intră la ore**. Pragul e 16 ore, nu 11 ca la fișe, fiindcă aici intră și
+schimbul prelungit.
+
+Exportul de prezență e CSV cu `;` și virgulă la zecimale — se deschide direct
+în Excel-ul românesc, fără import manual.
+
 ## Generatorul de fișe
 
 Tabul **Lucrări**. Fișele vin pe două căi, amândouă ajung în aceeași listă:

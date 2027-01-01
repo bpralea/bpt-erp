@@ -211,6 +211,107 @@ export function timpiReali(pontaje, schimburi = SCHIMBURI_DEF) {
   }));
 }
 
+// ─── Prezența: sosirea și plecarea din hală ──────────────────────────────────
+// Ținută SEPARAT de pontajele pe lucrare, nu ca o fază în plus, și asta e
+// intenționat: prezența e ce se plătește, pontajul pe fișă e ce calibrează
+// ofertarea. Amestecate, o zi de 8 ore ar intra în media unui reper și ar
+// învăța modelul un timp care nu s-a întâmplat.
+//
+// Diferența dintre ele e informația utilă: omul e în hală de la 06:00, dar
+// prima fișă pornește la 06:25. Sfertul ăla de oră e reglaj, scule, curățenie —
+// timp plătit care nu se vede pe nicio lucrare.
+
+export const ziLocala = (ms = ts()) => {
+  const d = new Date(ms);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+};
+
+export const prezentaDeschisa = (prezente, operatorId) =>
+  prezente.find(p => p.operatorId === operatorId && !p.plecare) || null;
+
+/** Marchează sosirea. Dacă omul are deja o prezență deschisă, nu deschide alta. */
+export function sosire(prezente, operatorId, { acum = ts() } = {}) {
+  if (prezentaDeschisa(prezente, operatorId)) return { prezente, deja: true };
+  const p = {
+    id: `pz_${acum}_${Math.random().toString(36).slice(2, 7)}`,
+    operatorId, sosire: acum, plecare: null, zi: ziLocala(acum),
+  };
+  return { prezente: [...prezente, p], deja: false };
+}
+
+/** Închide prezența deschisă. Fără una deschisă nu inventăm o sosire. */
+export function plecare(prezente, operatorId, { acum = ts() } = {}) {
+  const d = prezentaDeschisa(prezente, operatorId);
+  if (!d) return { prezente, lipsa: true };
+  return { prezente: prezente.map(p => p.id === d.id ? { ...p, plecare: acum } : p), lipsa: false };
+}
+
+/**
+ * Prezențe care nu pot fi adevărate. Cel mai des: a apăsat Sosire dimineața și
+ * a plecat acasă fără Plecare. Pragul e 16 ore, nu 11 ca la fișe: aici intră și
+ * schimbul prelungit, iar o prezență deschisă peste noapte e clar uitată.
+ */
+export function prezenteSuspecte(prezente, { acum = ts(), pragOre = 16 } = {}) {
+  return prezente.filter(p => {
+    const ore = minute(p.sosire, p.plecare || acum) / 60;
+    if (ore > pragOre) return true;
+    if (!p.plecare && ziLocala(p.sosire) !== ziLocala(acum)) return true;  // rămasă din altă zi
+    if (p.plecare && p.plecare <= p.sosire) return true;
+    return false;
+  });
+}
+
+/** Orele de prezență ale unui om într-o zi, pe normă și suplimentare. */
+export function orePrezenta(prezente, operatorId, ziISO, operatori) {
+  const op = operatori.find(o => o.id === operatorId);
+  const norma = (op?.oreNorma ?? 8) * 60;
+  const rau = new Set(prezenteSuspecte(prezente).map(p => p.id));
+  let tot = 0;
+  for (const p of prezente) {
+    if (p.operatorId !== operatorId || p.zi !== ziISO || !p.plecare || rau.has(p.id)) continue;
+    tot += minute(p.sosire, p.plecare);
+  }
+  return { total: tot, normal: Math.min(tot, norma), suplimentar: Math.max(0, tot - norma) };
+}
+
+/**
+ * Pontajul de prezență ca CSV, pentru salarii.
+ * Separator „;" și virgulă la zecimale: așa îl deschide Excel-ul românesc
+ * direct în coloane, fără import manual. Orele apar de două ori — ca 8:16,
+ * de citit, și ca 8,27, de adunat.
+ */
+export function csvPrezenta(prezente, pontaje, operatori) {
+  const rau = new Set(prezenteSuspecte(prezente).map(p => p.id));
+  const numeOp = (id) => operatori.find(o => o.id === id)?.nume || id;
+  const hm = (min) => `${Math.floor(min / 60)}:${String(Math.round(min % 60)).padStart(2, "0")}`;
+  const zec = (min) => (min / 60).toFixed(2).replace(".", ",");
+  const ora = (ms) => ms == null ? "" : new Date(ms)
+    .toLocaleTimeString("ro-RO", { hour: "2-digit", minute: "2-digit" });
+
+  const randuri = [...prezente]
+    .sort((a, b) => a.zi.localeCompare(b.zi) || a.sosire - b.sosire)
+    .map(p => {
+      const norma = (operatori.find(o => o.id === p.operatorId)?.oreNorma ?? 8) * 60;
+      const inHala = p.plecare ? minute(p.sosire, p.plecare) : 0;
+      // Timpul pontat pe fișe în aceeași zi, de același om: ce rămâne e nealocat.
+      const peLucrari = pontaje
+        .filter(x => x.operatorId === p.operatorId && x.stop && ziLocala(x.start) === p.zi)
+        .reduce((s, x) => s + minute(x.start, x.stop), 0);
+      const obs = rau.has(p.id) ? "DE VERIFICAT" : (!p.plecare ? "fără plecare" : "");
+      return [
+        p.zi, numeOp(p.operatorId), ora(p.sosire), ora(p.plecare),
+        p.plecare ? hm(inHala) : "", p.plecare ? zec(inHala) : "",
+        hm(peLucrari), p.plecare ? hm(Math.max(0, inHala - peLucrari)) : "",
+        p.plecare ? hm(Math.max(0, inHala - norma)) : "", obs,
+      ];
+    });
+
+  const cap = ["Data","Operator","Sosire","Plecare","In hala","In hala (ore)",
+               "Pe lucrari","Nealocat","Suplimentar","Observatii"];
+  const esc = (v) => /[;"\n]/.test(String(v)) ? `"${String(v).replace(/"/g,'""')}"` : String(v);
+  return "\uFEFF" + [cap, ...randuri].map(r => r.map(esc).join(";")).join("\r\n");
+}
+
 // ─── Schimbul de date cu aplicația de ofertare ───────────────────────────────
 // Cele două aplicații sunt separate şi rămân separate: atelierul pontează chiar
 // dacă ofertarea e oprită. Singura legătură sunt două fişiere JSON, dus-întors.

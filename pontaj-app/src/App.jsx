@@ -4,6 +4,7 @@ import {
   POSTURI_DEF, OPERATORI_DEF, SCHIMBURI_DEF, FAZE,
   codFisa, parseCod, minute, deschisePePost, pornesteFisa, opresteFisa,
   suspecte, oreZi, timpiReali, citesteLucrari, construiesteTimpi, descarca,
+  sosire, plecare, prezentaDeschisa, prezenteSuspecte, orePrezenta, ziLocala, csvPrezenta,
 } from "./pontaj.js";
 
 // Aplicația stă pe o tabletă, în hală, lângă o mașină. Deci: contrast mare,
@@ -198,6 +199,7 @@ export default function App() {
   const [ecran, setEcran] = useState("terminal");
   const [pontaje, setPontaje] = usePersist("bptp_pontaje", []);
   const [lucrari, setLucrari] = usePersist("bptp_lucrari", []);
+  const [prezente, setPrezente] = usePersist("bptp_prezente", []);
   const [operatori] = usePersist("bptp_operatori", OPERATORI_DEF);
   const [posturi]   = usePersist("bptp_posturi",   POSTURI_DEF);
   const [operatorId, setOperatorId] = usePersist("bptp_op", "");
@@ -213,6 +215,7 @@ export default function App() {
   const lucrareaLui = (cod) => lucrari.find(l => l.cod === cod);
 
   const sus = useMemo(() => suspecte(pontaje), [pontaje]);
+  const susPrez = useMemo(() => prezenteSuspecte(prezente), [prezente]);
   const [sePoateInstala, instaleaza] = useInstalabil();
 
   // Dacă aplicația e deja deschisă și se adaugă #birou în bara de adrese,
@@ -242,9 +245,9 @@ export default function App() {
             ⤓ Instalează
           </button>
         )}
-        {mod === "birou" && sus.length > 0 && (
+        {mod === "birou" && (sus.length + susPrez.length) > 0 && (
           <div onClick={() => setEcran("registru")} style={{ fontSize:12, color:T.warn, fontWeight:700, cursor:"pointer" }}>
-            ⚠ {sus.length}
+            ⚠ {sus.length + susPrez.length}
           </div>
         )}
       </div>
@@ -270,10 +273,11 @@ export default function App() {
 
       <div style={{ padding:18, maxWidth:680 }}>
         {(mod === "atelier" || ecran === "terminal") && <Terminal {...{ pontaje, setPontaje, lucrari, operatori, posturi,
-          operatorId, setOperatorId, postId, setPostId, arata, numeOp, numePost, lucrareaLui }} />}
+          operatorId, setOperatorId, postId, setPostId, arata, numeOp, numePost, lucrareaLui,
+          prezente, setPrezente }} />}
         {mod === "birou" && ecran === "lucrari"  && <Lucrari  {...{ lucrari, setLucrari, arata }} />}
-        {mod === "birou" && ecran === "registru" && <Registru {...{ pontaje, setPontaje, operatori, sus, numeOp, numePost }} />}
-        {mod === "birou" && ecran === "export"   && <Export   {...{ pontaje, lucrari, arata }} />}
+        {mod === "birou" && ecran === "registru" && <Registru {...{ pontaje, setPontaje, operatori, sus, numeOp, numePost, prezente, setPrezente }} />}
+        {mod === "birou" && ecran === "export"   && <Export   {...{ pontaje, lucrari, prezente, operatori, arata }} />}
       </div>
 
       {mesaj && (
@@ -289,13 +293,36 @@ export default function App() {
 
 // ─── Terminal ────────────────────────────────────────────────────────────────
 function Terminal({ pontaje, setPontaje, lucrari, operatori, posturi, operatorId, setOperatorId,
-                    postId, setPostId, arata, numeOp, numePost, lucrareaLui }) {
+                    postId, setPostId, arata, numeOp, numePost, lucrareaLui,
+                    prezente, setPrezente }) {
   const [scan, setScan] = useState(false);
   const [cod, setCod] = useState("");
   const [faza, setFaza] = useState("productie");
   const [bun, setBun] = useState("");
   const [reb, setReb] = useState("");
   const activ = deschisePePost(pontaje, postId)[0] || null;
+  const prezentaAzi = prezentaDeschisa(prezente, operatorId);
+
+  const laSosire = () => {
+    const r = sosire(prezente, operatorId);
+    if (r.deja) return arata("Ești deja pontat ca prezent", true);
+    setPrezente(r.prezente);
+    arata(`Sosire ${numeOp(operatorId)}, ora ${fmtOra(Date.now())}`);
+  };
+
+  const laPlecare = () => {
+    // Plecarea cu o fișă încă deschisă e cea mai bună ocazie să prindem scanarea
+    // uitată: omul e încă aici şi poate închide el, corect.
+    const deschise = pontaje.filter(p => p.operatorId === operatorId && !p.stop);
+    if (deschise.length && !confirm(
+      `Mai ai ${deschise.length === 1 ? "o fișă deschisă" : deschise.length + " fișe deschise"}: ` +
+      `${deschise.map(p => p.numeReper).join(", ")}.\n\nPleci oricum? Fișa rămâne deschisă și va fi marcată ca suspectă.`
+    )) return;
+    const r = plecare(prezente, operatorId);
+    if (r.lipsa) return arata("Nu ai o sosire înregistrată", true);
+    setPrezente(r.prezente);
+    arata(`Plecare ${numeOp(operatorId)}, ora ${fmtOra(Date.now())}`);
+  };
 
   const porneste = (c) => {
     if (!operatorId || !postId) return arata("Alege întâi cine ești și pe ce lucrezi", true);
@@ -342,6 +369,27 @@ function Terminal({ pontaje, setPontaje, lucrari, operatori, posturi, operatorId
           </div>
         </div>
       </div>
+
+      {operatorId && (
+        prezentaAzi ? (
+          <div style={{ ...S.card, borderColor:T.ok, background:`${T.ok}0e`,
+                        display:"flex", alignItems:"center", gap:14 }}>
+            <div style={{ flex:1, minWidth:0 }}>
+              <div style={{ fontSize:12, color:T.ok, fontWeight:800, letterSpacing:.6 }}>ÎN HALĂ</div>
+              <div style={{ fontSize:14, color:T.muted, marginTop:4 }}>
+                de la {fmtOra(prezentaAzi.sosire)} · {fmtDur(minute(prezentaAzi.sosire, Date.now()))}
+              </div>
+            </div>
+            <button onClick={laPlecare} style={{ ...S.btn(T.hover, T.rau), width:"auto", padding:"13px 20px" }}>
+              Plecare
+            </button>
+          </div>
+        ) : (
+          <button onClick={laSosire} style={{ ...S.btn(T.ok, "#08120c"), fontSize:17, padding:"17px" }}>
+            Sosire — am ajuns
+          </button>
+        )
+      )}
 
       {activ ? (
         <div style={{ ...S.card, borderColor:T.ok, background:`${T.ok}0e` }}>
@@ -653,7 +701,7 @@ ${fise.map(l => `<div class="f">${qrSVG(l.cod, 132)}<div class="t">
 }
 
 // ─── Registru ────────────────────────────────────────────────────────────────
-function Registru({ pontaje, setPontaje, operatori, sus, numeOp, numePost }) {
+function Registru({ pontaje, setPontaje, operatori, sus, numeOp, numePost, prezente, setPrezente }) {
   const [zi, setZi] = useState(azi());
   return (
     <div style={{ display:"flex", flexDirection:"column", gap:16 }}>
@@ -662,25 +710,43 @@ function Registru({ pontaje, setPontaje, operatori, sus, numeOp, numePost }) {
           style={{ ...S.inp, marginBottom:14 }} />
         <table style={{ width:"100%", borderCollapse:"collapse", fontSize:14 }}>
           <thead><tr style={{ color:T.dim, fontSize:11, textAlign:"left" }}>
-            <th style={{ padding:"6px 2px" }}>Operator</th><th>Normă</th><th>Supliment.</th><th>Total</th>
+            <th style={{ padding:"6px 2px" }}>Operator</th><th>În hală</th><th>Pe lucrări</th>
+            <th>Nealocat</th><th>Supliment.</th>
           </tr></thead>
           <tbody>
             {operatori.map(o => {
-              const h = oreZi(pontaje, o.id, zi, operatori);
-              if (h.total === 0) return null;
+              const h  = oreZi(pontaje, o.id, zi, operatori);          // timp pontat pe fişe
+              const pz = orePrezenta(prezente, o.id, zi, operatori);   // timp în hală, ce se plăteşte
+              const deschisa = (prezente || []).find(p => p.operatorId === o.id && p.zi === zi && !p.plecare);
+              if (h.total === 0 && pz.total === 0 && !deschisa) return null;
+              // Diferenţa dintre ce stă în hală şi ce apare pe fişe: reglaj, scule,
+              // aşteptare material, curăţenie. Timp plătit care nu se vede pe nicio
+              // lucrare — exact ce lipsea din estimări.
+              const nealocat = pz.total > 0 ? Math.max(0, pz.total - h.total) : null;
               return (
                 <tr key={o.id} style={{ borderTop:`1px solid ${T.border}` }}>
                   <td style={{ padding:"9px 2px", fontWeight:600 }}>{o.nume}</td>
-                  <td style={{ color:T.muted }}>{fmtDur(h.normal)}</td>
-                  <td style={{ color: h.suplimentar>0 ? T.warn : T.dim, fontWeight: h.suplimentar>0?700:400 }}>
-                    {h.suplimentar>0 ? fmtDur(h.suplimentar) : "—"}</td>
-                  <td style={{ fontWeight:700 }}>{fmtDur(h.total)}</td>
+                  <td style={{ fontWeight:700 }}>
+                    {deschisa
+                      ? <span style={{ color:T.ok }}>de la {fmtOra(deschisa.sosire)}</span>
+                      : pz.total > 0 ? fmtDur(pz.total) : <span style={{ color:T.dim }}>—</span>}
+                  </td>
+                  <td style={{ color:T.muted }}>{h.total > 0 ? fmtDur(h.total) : "—"}</td>
+                  <td style={{ color: nealocat > 90 ? T.warn : T.dim }}>
+                    {nealocat == null ? "—" : fmtDur(nealocat)}</td>
+                  <td style={{ color: pz.suplimentar>0 ? T.warn : T.dim, fontWeight: pz.suplimentar>0?700:400 }}>
+                    {pz.suplimentar>0 ? fmtDur(pz.suplimentar) : "—"}</td>
                 </tr>
               );
             })}
           </tbody>
         </table>
         <div style={{ fontSize:11, color:T.dim, marginTop:12, lineHeight:1.6 }}>
+          <b style={{ color:T.muted }}>În hală</b> e de la Sosire la Plecare — orele plătite.
+          <b style={{ color:T.muted }}> Pe lucrări</b> e cât s-a pontat pe fişe.
+          <b style={{ color:T.muted }}> Nealocat</b> e diferenţa: reglaj, scule, aşteptare, curăţenie.
+          Suplimentarele se socotesc din prezenţă, nu din fişe.
+          <br />
           Schimbul 1: {SCHIMBURI_DEF[1].start}–{SCHIMBURI_DEF[1].stop} · Schimbul 2: {SCHIMBURI_DEF[2].start}–{SCHIMBURI_DEF[2].stop}.
           Pauza de {SCHIMBURI_DEF[1].pauzaMin} min e inclusă în timpul de lucru şi nu se scade din orele plătite.
         </div>
@@ -713,10 +779,30 @@ function Registru({ pontaje, setPontaje, operatori, sus, numeOp, numePost }) {
 }
 
 // ─── Export către ofertare ───────────────────────────────────────────────────
-function Export({ pontaje, lucrari, arata }) {
+function Export({ pontaje, lucrari, prezente, operatori, arata }) {
   const t = useMemo(() => construiesteTimpi(pontaje, lucrari), [pontaje, lucrari]);
+  const zilePrez = useMemo(() => new Set((prezente || []).map(p => p.zi)).size, [prezente]);
   return (
     <div style={{ display:"flex", flexDirection:"column", gap:16 }}>
+      <div style={S.card}>
+        <div style={S.lbl}>Pontaj de prezenţă</div>
+        <div style={{ fontSize:13, color:T.muted, marginBottom:14, lineHeight:1.6 }}>
+          Sosirile şi plecările, pentru salarii. Se deschide direct în Excel.
+          Zilele fără Plecare apar marcate „DE VERIFICAT" — nu sunt şterse, dar
+          nu intră la ore.
+        </div>
+        <div style={{ fontSize:34, fontWeight:900, marginBottom:14 }}>
+          {(prezente || []).length} <span style={{ fontSize:14, fontWeight:600, color:T.dim }}>
+            înregistrări · {zilePrez} {zilePrez === 1 ? "zi" : "zile"}</span>
+        </div>
+        <button
+          onClick={() => { descarca(`prezenta-${azi()}.csv`, csvPrezenta(prezente || [], pontaje, operatori)); arata("Descărcat"); }}
+          disabled={!(prezente || []).length}
+          style={{ ...S.btn(T.hover, T.text), opacity: (prezente||[]).length ? 1 : .45 }}>
+          ↑ Descarcă prezenţa (CSV)
+        </button>
+      </div>
+
       <div style={S.card}>
         <div style={S.lbl}>Timpi măsuraţi</div>
         <div style={{ fontSize:13, color:T.muted, marginBottom:14, lineHeight:1.6 }}>
