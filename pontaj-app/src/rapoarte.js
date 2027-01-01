@@ -107,28 +107,66 @@ export function raportPontaj(prezente, pontaje, operatori, luna) {
   ];
 }
 
-/** Timpii măsuraţi pe reper, plus toate pontajele din spatele lor. */
+/**
+ * Timpii măsuraţi: pe reper, pe operaţie, şi înregistrările brute.
+ *
+ * Comparaţia cu estimatul se face doar PE REPER. Estimatul vine din ofertare ca
+ * total al reperului (rândurile ei pe operaţii se adună la import), iar operaţia
+ * din atelier vine de la utilaj — numele nu se potrivesc între cele două, şi
+ * n-ar trebui să se potrivească. Un raport real/estimat pe operaţie ar fi arătat
+ * bine şi ar fi fost greşit.
+ */
 export function raportTimpi(pontaje, lucrari, operatori, posturi, luna = null) {
   const inLuna = (p) => !luna || ziLocala(p.start).startsWith(luna);
   const alese = pontaje.filter(inLuna);
   const dupaCod = new Map(lucrari.map(l => [l.cod, l]));
+  const peOperatii = timpiReali(alese);
 
-  const perReper = timpiReali(alese)
-    .sort((a, b) => (b.totalMin || 0) - (a.totalMin || 0))
+  // Totalurile pe reper, adunând operaţiile.
+  const peReper = new Map();
+  for (const t of peOperatii) {
+    if (!peReper.has(t.cod)) peReper.set(t.cod,
+      { cod:t.cod, numeReper:t.numeReper, pregatire:0, productie:0, qty:0, posturi:new Set() });
+    const r = peReper.get(t.cod);
+    r.pregatire += t.pregatire; r.productie += t.productie;
+    r.qty = Math.max(r.qty, t.qty);   // aceleaşi bucăţi trec prin fiecare operaţie
+    for (const x of t.posturi) r.posturi.add(x);
+  }
+
+  const randuriReper = [...peReper.values()]
+    .sort((a, b) => (b.pregatire + b.productie) - (a.pregatire + a.productie))
     .map(t => {
       const l = dupaCod.get(t.cod) || {};
       const c = parseCod(t.cod) || {};
+      const total = t.pregatire + t.productie;
       const est = l.timpEstimatMin ?? null;
       return [
-        l.client || "", l.oferta && l.oferta !== "MANUAL" ? l.oferta : (c.ofertaId === "MANUAL" ? "" : c.ofertaId || ""),
-        t.numeReper || l.numePiesa || c.reperId || "", l.operatie || c.operatie || "",
+        l.client || "",
+        l.oferta && l.oferta !== "MANUAL" ? l.oferta : (c.comanda === "MANUAL" ? "" : c.comanda || ""),
+        t.numeReper || l.numePiesa || c.reperId || "",
         t.qty || null,
+        D(t.pregatire), D(t.productie), D(total),
+        t.qty > 0 ? Math.round((total / t.qty) * 100) / 100 : null,
+        est == null ? null : D(est),
+        // Peste 1 înseamnă ofertat prea ieftin, sub 1 prea scump.
+        (est && est > 0 && total) ? Math.round((total / est) * 100) / 100 : null,
+        [...t.posturi].map(id => numeDin(posturi, id)).join(", "),
+      ];
+    });
+
+  const randuriOp = peOperatii
+    .sort((a, b) => (a.numeReper || "").localeCompare(b.numeReper || "", "ro")
+                 || (b.totalMin || 0) - (a.totalMin || 0))
+    .map(t => {
+      const l = dupaCod.get(t.cod) || {};
+      const c = parseCod(t.cod) || {};
+      return [
+        l.client || "",
+        l.oferta && l.oferta !== "MANUAL" ? l.oferta : (c.comanda === "MANUAL" ? "" : c.comanda || ""),
+        t.numeReper || l.numePiesa || c.reperId || "",
+        t.operatie || "", t.qty || null,
         D(t.pregatire), D(t.productie), D(t.totalMin),
         t.minPeBucata == null ? null : Math.round(t.minPeBucata * 100) / 100,
-        est == null ? null : D(est),
-        // Raportul real/estimat e motivul pentru care există aplicaţia: peste 1
-        // înseamnă că s-a ofertat prea ieftin, sub 1 că prea scump.
-        (est && est > 0 && t.totalMin) ? Math.round((t.totalMin / est) * 100) / 100 : null,
         t.nPontaje,
         t.operatori.map(id => numeDin(operatori, id)).join(", "),
         t.posturi.map(id => numeDin(posturi, id)).join(", "),
@@ -136,27 +174,25 @@ export function raportTimpi(pontaje, lucrari, operatori, posturi, luna = null) {
     });
 
   const rau = new Set(suspecte(alese).map(p => p.id));
-  const brut = [...alese]
-    .sort((a, b) => a.start - b.start)
-    .map(p => {
-      const c = parseCod(p.cod) || {};
-      return [
-        serialData(new Date(p.start)), numeDin(operatori, p.operatorId), numeDin(posturi, p.postId),
-        p.numeReper || c.reperId || "", c.operatie || "", p.faza || "",
-        serialOra(new Date(p.start)), p.stop ? serialOra(new Date(p.stop)) : null,
-        p.stop ? D(minute(p.start, p.stop)) : null,
-        p.qtyBun ?? null, p.qtyRebut || null,
-        rau.has(p.id) ? "DE VERIFICAT — nu intră la timpi" : (p.note || ""),
-      ];
-    });
+  const brut = [...alese].sort((a, b) => a.start - b.start).map(p => {
+    const c = parseCod(p.cod) || {};
+    return [
+      serialData(new Date(p.start)), numeDin(operatori, p.operatorId), numeDin(posturi, p.postId),
+      p.numeReper || c.reperId || "", p.operatie || "", p.faza || "",
+      serialOra(new Date(p.start)), p.stop ? serialOra(new Date(p.stop)) : null,
+      p.stop ? D(minute(p.start, p.stop)) : null,
+      p.qtyBun ?? null, p.qtyRebut || null,
+      rau.has(p.id) ? "DE VERIFICAT — nu intră la timpi" : (p.note || ""),
+    ];
+  });
+
+  const colClient = { titlu:"Client", latime:16, tip:"text" };
+  const colComanda = { titlu:"Comandă", latime:14, tip:"text" };
+  const colReper = { titlu:"Reper", latime:22, tip:"text" };
 
   return [
     { nume: "Pe reper",
-      coloane: [
-        { titlu:"Client", latime:16, tip:"text" },
-        { titlu:"Comandă", latime:14, tip:"text" },
-        { titlu:"Reper", latime:20, tip:"text" },
-        { titlu:"Operație", latime:16, tip:"text" },
+      coloane: [colClient, colComanda, colReper,
         { titlu:"Bucăți", latime:8, tip:"numar" },
         { titlu:"Pregătire", latime:10, tip:"durata" },
         { titlu:"Producție", latime:10, tip:"durata" },
@@ -164,26 +200,34 @@ export function raportTimpi(pontaje, lucrari, operatori, posturi, luna = null) {
         { titlu:"Min/bucată", latime:11, tip:"zecimal" },
         { titlu:"Estimat", latime:10, tip:"durata" },
         { titlu:"Real/Estimat", latime:12, tip:"zecimal" },
+        { titlu:"Pe unde a trecut", latime:30, tip:"text" }],
+      randuri: randuriReper },
+    { nume: "Pe operații",
+      coloane: [colClient, colComanda, colReper,
+        { titlu:"Operație", latime:18, tip:"text" },
+        { titlu:"Bucăți", latime:8, tip:"numar" },
+        { titlu:"Pregătire", latime:10, tip:"durata" },
+        { titlu:"Producție", latime:10, tip:"durata" },
+        { titlu:"Total", latime:10, tip:"durata" },
+        { titlu:"Min/bucată", latime:11, tip:"zecimal" },
         { titlu:"Nr. pontaje", latime:11, tip:"numar" },
         { titlu:"Operatori", latime:24, tip:"text" },
-        { titlu:"Posturi", latime:24, tip:"text" },
-      ],
-      randuri: perReper },
+        { titlu:"Posturi", latime:24, tip:"text" }],
+      randuri: randuriOp },
     { nume: "Pontaje",
       coloane: [
         { titlu:"Data", latime:11, tip:"data" },
         { titlu:"Operator", latime:20, tip:"text" },
         { titlu:"Utilaj", latime:20, tip:"text" },
-        { titlu:"Reper", latime:20, tip:"text" },
-        { titlu:"Operație", latime:16, tip:"text" },
+        { titlu:"Reper", latime:22, tip:"text" },
+        { titlu:"Operație", latime:18, tip:"text" },
         { titlu:"Fază", latime:12, tip:"text" },
         { titlu:"Început", latime:9, tip:"ora" },
         { titlu:"Sfârșit", latime:9, tip:"ora" },
         { titlu:"Durată", latime:10, tip:"durata" },
         { titlu:"Buc. bune", latime:10, tip:"numar" },
         { titlu:"Rebut", latime:8, tip:"numar" },
-        { titlu:"Observații", latime:28, tip:"text" },
-      ],
+        { titlu:"Observații", latime:28, tip:"text" }],
       randuri: brut },
   ];
 }

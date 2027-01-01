@@ -4,18 +4,29 @@
 // corectează modelul. Fără asta, estimarea rămâne blocată la ~50% eroare,
 // pentru că lucrările lungi nu se văd în niciun fișier CAD.
 
+// OPERAŢIA VINE DE LA POST, nu de pe fişă. O piesă are o singură hârtie, care
+// umblă cu ea: cine o ia o scanează la utilajul lui, iar ce se întâmplă acolo
+// rezultă din utilaj — la Pinacho se strunjeşte, la Doosan se frezează. Acelaşi
+// reper trece pe la mai multe posturi, şi de fiecare dată e aceeaşi fişă.
+//
+// Invers — o fişă pentru fiecare operaţie — ar fi însemnat opt hârtii pentru o
+// comandă de două repere, şi pe fiecare scris dinainte pe unde trebuie să
+// treacă. Atelierul nu lucrează aşa: se vede la faţa locului ce mai are nevoie.
 export const POSTURI_DEF = [
-  { id: "cmz",        nume: "Strung CNC CMZ",       tarifKey: "strungCNC",  schimburi: 1 },
-  { id: "doosan",     nume: "Doosan",               tarifKey: "frezare3",   schimburi: 2 },
-  { id: "hyundai",    nume: "Hyundai Wia F400",     tarifKey: "frezare3",   schimburi: 2 },
-  { id: "pinacho",    nume: "Strung Pinacho",       tarifKey: "strungConv", schimburi: 1 },
-  { id: "fierastrau", nume: "Fierăstrău",           tarifKey: "debitare",   schimburi: 1 },
-  { id: "morteza",    nume: "Morteză",              tarifKey: "frezare3",   schimburi: 1 },
+  { id: "cmz",        nume: "Strung CNC CMZ",   operatie: "strunjire", tarifKey: "strungCNC",  schimburi: 1 },
+  { id: "doosan",     nume: "Doosan",           operatie: "frezare",   tarifKey: "frezare3",   schimburi: 2 },
+  { id: "hyundai",    nume: "Hyundai Wia F400", operatie: "frezare",   tarifKey: "frezare3",   schimburi: 2 },
+  { id: "pinacho",    nume: "Strung Pinacho",   operatie: "strunjire", tarifKey: "strungConv", schimburi: 1 },
+  { id: "fierastrau", nume: "Fierăstrău",       operatie: "debitare",  tarifKey: "debitare",   schimburi: 1 },
+  { id: "morteza",    nume: "Morteză",          operatie: "mortezare", tarifKey: "frezare3",   schimburi: 1 },
   // Vopsirea, brunarea și ambalarea le face aceeași persoană, una după alta, pe
   // același lot — ca posturi separate ar fi însemnat trei scanări pentru o
   // singură trecere prin mâinile lui. Un singur post, o singură scanare.
-  { id: "finisare",   nume: "Vopsire / Brunare / Ambalare", tarifKey: "control", schimburi: 1 },
+  { id: "finisare",   nume: "Vopsire / Brunare / Ambalare", operatie: "vopsire/brunare/ambalare", tarifKey: "control", schimburi: 1 },
 ];
+
+export const operatiaPostului = (posturi, postId) =>
+  posturi.find(p => p.id === postId)?.operatie || postId || "";
 
 // `posturi` = unde lucrează de obicei; nu e o restricție, doar ce apare primul
 // pe tabletă. Simon Dan apare și pe CMZ pentru că intră ocazional acolo.
@@ -62,13 +73,18 @@ export const FAZE = [
 ];
 
 // Un cod de fișă identifică exact o operație pe un reper dintr-o ofertă.
-export const codFisa = (ofertaId, reperId, operatie) =>
-  `BPT|${ofertaId}|${reperId}|${operatie}`.slice(0, 100);
+// Codul identifică REPERUL dintr-o comandă, atât. Nu şi operaţia: aia se află
+// din postul la care s-a scanat.
+export const codFisa = (comanda, reperId) =>
+  `BPT|${comanda}|${reperId}`.slice(0, 100);
 
 export function parseCod(s) {
   const p = String(s || "").trim().split("|");
-  if (p[0] !== "BPT" || p.length < 4) return null;
-  return { ofertaId: p[1], reperId: p[2], operatie: p.slice(3).join("|") };
+  if (p[0] !== "BPT" || p.length < 3) return null;
+  // Fişele tipărite înainte aveau operaţia la coadă. Le citim în continuare —
+  // o hârtie aflată deja în atelier trebuie să funcţioneze — dar operaţia de
+  // pe ea se ignoră: contează postul la care se scanează acum.
+  return { comanda: p[1], reperId: p[2], vechiCuOperatie: p.length > 3 };
 }
 
 // Ceasul aplicaţiei. Implicit e cel al telefonului, dar după prima
@@ -92,7 +108,7 @@ export const deschisePePost = (pontaje, postId) =>
  * asta acoperă predarea de schimb pe Doosan și Hyundai fără ca nimeni să țină
  * minte să închidă: cel care vine scanează, cel dinainte se închide la secundă.
  */
-export function pornesteFisa(pontaje, { cod, postId, operatorId, faza, numeReper, acum = ts() }) {
+export function pornesteFisa(pontaje, { cod, postId, operatorId, faza, numeReper, operatie, acum = ts() }) {
   const out = [];
   let predat = null;
   for (const p of pontaje) {
@@ -104,6 +120,10 @@ export function pornesteFisa(pontaje, { cod, postId, operatorId, faza, numeReper
   out.push({
     id: `pt_${acum.toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
     cod, postId, operatorId, faza: faza || "productie", numeReper: numeReper || "",
+    // Operaţia se îngheaţă pe înregistrare, nu se recalculează din post la
+    // citire: dacă mâine mut Doosanul pe altă operaţie, pontajele de azi
+    // trebuie să rămână ce au fost.
+    operatie: operatie || "",
     start: acum, stop: null, qtyBun: null, qtyRebut: 0, note: "", inchisDe: null,
   });
   return { pontaje: out, predatDeLa: predat };
@@ -201,8 +221,13 @@ export function timpiReali(pontaje, schimburi = SCHIMBURI_DEF) {
   const g = new Map();
   for (const p of pontaje) {
     if (!p.stop || p.faza === "intrerupere" || rau.has(p.id)) continue;
-    const k = p.cod;
-    if (!g.has(k)) g.set(k, { cod: k, numeReper: p.numeReper, pregatire: 0, productie: 0, qty: 0, nPontaje: 0, pauzaScazuta: 0, operatori: new Set(), posturi: new Set() });
+    // Gruparea e pe REPER + OPERAŢIE. Acelaşi reper trece pe la mai multe
+    // posturi cu aceeaşi fişă, iar ofertarea are nevoie de timpul fiecărei
+    // treceri separat: strunjirea şi frezarea aceleiaşi piese intră în preţ
+    // cu tarife diferite.
+    const op = p.operatie || "";
+    const k = p.cod + "\u00a6" + op;
+    if (!g.has(k)) g.set(k, { cod: p.cod, operatie: op, numeReper: p.numeReper, pregatire: 0, productie: 0, qty: 0, nPontaje: 0, pauzaScazuta: 0, operatori: new Set(), posturi: new Set() });
     const r = g.get(k);
     const cp = cotaPauza.get(p.id) || 0;
     r.pauzaScazuta += cp;
@@ -336,37 +361,91 @@ export const FORMAT_LUCRARI = "bpt-lucrari/1";
 export const FORMAT_TIMPI   = "bpt-timpi/1";
 
 /** Citeşte fişierul de lucrări venit din aplicaţia de ofertare. */
+/**
+ * Citeşte lucrările din ofertare şi le aduce la O FIŞĂ PE REPER.
+ * Ofertarea trimite câte un rând pentru fiecare operaţie din planul ei; aici
+ * piesa are o singură hârtie, care umblă cu ea. Deci rândurile aceluiaşi reper
+ * se contopesc, iar timpii estimaţi se adună — totalul estimat al reperului e
+ * exact ce se compară mai târziu cu totalul măsurat.
+ */
 export function citesteLucrari(text) {
   const d = JSON.parse(text);
   if (d.format !== FORMAT_LUCRARI || !Array.isArray(d.lucrari))
     throw new Error("Fişier nerecunoscut — aşteptam un export de lucrări din aplicaţia de ofertare.");
-  return d.lucrari.map(l => ({
-    cod: String(l.cod), oferta: l.oferta || "", reper: l.reper || "",
-    operatie: l.operatie || "", numePiesa: l.numePiesa || l.reper || "",
-    qty: Number(l.qty) || 1, timpEstimatMin: l.timpEstimatMin ?? null,
-    client: l.client || "", termen: l.termen || "",
-  }));
+
+  const m = new Map();
+  for (const l of d.lucrari) {
+    const vechi = parseCod(l.cod);
+    const comanda = l.oferta || vechi?.comanda || "MANUAL";
+    const reper = l.reper || vechi?.reperId || l.numePiesa || "";
+    if (!reper) continue;
+    const cod = codFisa(comanda, reper);
+    const est = l.timpEstimatMin == null ? null : Number(l.timpEstimatMin);
+    if (!m.has(cod)) {
+      m.set(cod, {
+        cod, oferta: comanda, reper, numePiesa: l.numePiesa || reper,
+        qty: Number(l.qty) || 1, timpEstimatMin: est,
+        client: l.client || "", termen: l.termen || "",
+      });
+    } else {
+      const r = m.get(cod);
+      r.qty = Math.max(r.qty, Number(l.qty) || 1);
+      if (est != null) r.timpEstimatMin = (r.timpEstimatMin || 0) + est;
+      if (!r.client && l.client) r.client = l.client;
+      if (!r.termen && l.termen) r.termen = l.termen;
+    }
+  }
+  return [...m.values()];
 }
 
 /** Construieşte fişierul de timpi pentru aplicaţia de ofertare. */
+/**
+ * Fişierul pentru ofertare. Comparaţia se face PE REPER, nu pe operaţie:
+ * ofertarea îşi numeşte operaţiile după planul ei („prindere, debavurare,
+ * manipulare"), atelierul după utilaje („mortezare"). Potrivite după nume, ar
+ * fi ieşit perechi lipsă şi o corecţie calculată pe jumătate din date.
+ * Timpul total al unui reper e acelaşi lucru în amândouă, oricum ar fi împărţit.
+ * Defalcarea pe operaţii merge alături, pentru cine vrea să se uite.
+ */
 export function construiesteTimpi(pontaje, lucrari = [], schimburi = SCHIMBURI_DEF) {
   const dupaCod = new Map(lucrari.map(l => [l.cod, l]));
+  const peReper = new Map();
+  for (const t of timpiReali(pontaje, schimburi)) {
+    if (!peReper.has(t.cod)) peReper.set(t.cod, {
+      cod: t.cod, numeReper: t.numeReper, pregatire: 0, productie: 0,
+      qty: 0, nPontaje: 0, pauzaScazuta: 0, posturi: new Set(), peOperatii: [],
+    });
+    const r = peReper.get(t.cod);
+    r.pregatire += t.pregatire; r.productie += t.productie;
+    r.qty = Math.max(r.qty, t.qty);     // aceleaşi bucăţi trec prin fiecare operaţie
+    r.nPontaje += t.nPontaje; r.pauzaScazuta += t.pauzaScazuta;
+    for (const x of t.posturi) r.posturi.add(x);
+    r.peOperatii.push({
+      operatie: t.operatie,
+      pregatireMin: Math.round(t.pregatire * 10) / 10,
+      productieMin: Math.round(t.productie * 10) / 10,
+      posturi: t.posturi,
+    });
+  }
   return {
     format: FORMAT_TIMPI,
     exportat: new Date().toISOString(),
-    timpi: timpiReali(pontaje, schimburi).map(t => {
+    timpi: [...peReper.values()].map(t => {
       const l = dupaCod.get(t.cod);
+      const total = t.pregatire + t.productie;
       return {
         cod: t.cod,
         numePiesa: t.numeReper || l?.numePiesa || "",
-        reper: l?.reper || "", operatie: l?.operatie || "",
+        reper: l?.reper || "",
         qty: t.qty,
         pregatireMin: Math.round(t.pregatire * 10) / 10,
         productieMin: Math.round(t.productie * 10) / 10,
-        minPeBucata: t.minPeBucata == null ? null : Math.round(t.minPeBucata * 100) / 100,
-        prodPeBucata: t.prodPeBucata == null ? null : Math.round(t.prodPeBucata * 100) / 100,
+        totalMin: Math.round(total * 10) / 10,
+        minPeBucata: t.qty > 0 ? Math.round((total / t.qty) * 100) / 100 : null,
+        prodPeBucata: t.qty > 0 ? Math.round((t.productie / t.qty) * 100) / 100 : null,
         pauzaScazutaMin: Math.round(t.pauzaScazuta * 10) / 10,
-        nPontaje: t.nPontaje, posturi: t.posturi,
+        nPontaje: t.nPontaje, posturi: [...t.posturi],
+        peOperatii: t.peOperatii,
         timpEstimatMin: l?.timpEstimatMin ?? null,
       };
     }),
