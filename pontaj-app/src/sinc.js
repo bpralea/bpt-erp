@@ -47,6 +47,22 @@ export function citesteCodDinAdresa() {
 export const codulMeu = () => ia(K_COD);
 export const areCod = () => !!ia(K_COD);
 
+/**
+ * Pune codul de mână.
+ *
+ * Trebuie să existe calea asta, nu doar linkul: pe iPhone, aplicaţia pusă pe
+ * ecranul principal are memoria ei, separată de Safari. Codul pus în Safari
+ * NU trece în aplicaţia instalată, iar aplicaţia n-are bară de adresă prin
+ * care să primească un link cu #cod=. Fără un câmp în aplicaţie, telefonul
+ * ăla rămâne pe veci nesincronizat, şi pontează în gol.
+ */
+export function puneCod(cod) {
+  const c = String(cod || "").trim();
+  if (!/^[A-Za-z0-9_-]{6,64}$/.test(c)) return false;
+  pune(K_COD, c);
+  return true;
+}
+
 // Decalajul faţă de server se reţine, ca să fie corect şi offline.
 try { const d = ia(K_DEC); if (d) setDecalaj(Number(d) || 0); } catch {}
 export const ultimaSinc = () => Number(ia(K_ULT)) || 0;

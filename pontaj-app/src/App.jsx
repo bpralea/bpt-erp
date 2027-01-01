@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo, useRef, useCallback } from "react";
-import { sincronizeaza, imbina, citesteCodDinAdresa, areCod, ultimaSinc, dispozitivId } from "./sinc.js";
+import { sincronizeaza, imbina, citesteCodDinAdresa, areCod, ultimaSinc, dispozitivId, puneCod } from "./sinc.js";
 import { analizeazaDosar, desenComanda, scrieInDosar, poateScrieInDosar } from "./incarcare.js";
 import { scrieXLSX, descarcaXLSX } from "./xlsx.js";
 import { raportPontaj, raportTimpi, lunaAcum, etichetaLuna } from "./rapoarte.js";
@@ -316,6 +316,16 @@ export default function App() {
   // ăsta, şi trebuie să fie acelaşi şi dacă primeşte codul abia peste o lună.
   useEffect(() => { dispozitivId(); citesteCodDinAdresa(); }, []);
 
+  // Cerut din antet sau din banda de avertizare, când telefonul n-are cod.
+  const cereCod = useCallback(() => {
+    const c = window.prompt(
+      "Codul de acces al atelierului.\n\nÎl ai în linkul primit, după „#cod=\".", "");
+    if (c === null) return;
+    if (!puneCod(c)) { arata("Cod nepotrivit — litere şi cifre, măcar 6 caractere", true); return; }
+    arata("Cod salvat, sincronizez…");
+    setTimeout(() => ruleaza(false), 50);
+  }, []);
+
   const ruleaza = useCallback(async (tacut = true, luni = null) => {
     if (!areCod()) { setSinc(s => ({ ...s, stare:"fara-cod" })); return; }
     setSinc(s => ({ ...s, stare:"merge" }));
@@ -383,7 +393,8 @@ export default function App() {
             ⤓ Instalează
           </button>
         )}
-        <IndicatorSinc sinc={sinc} onClick={() => ruleaza(false)} />
+        <IndicatorSinc sinc={sinc}
+          onClick={() => (sinc.stare === "fara-cod" ? cereCod() : ruleaza(false))} />
         {mod === "birou" && (sus.length + susPrez.length) > 0 && (
           <div onClick={() => setEcran("registru")} style={{ fontSize:12, color:T.warn, fontWeight:700, cursor:"pointer" }}>
             ⚠ {sus.length + susPrez.length}
@@ -411,6 +422,21 @@ export default function App() {
       )}
 
       <div style={{ padding:18, maxWidth:680 }}>
+        {sinc.stare === "fara-cod" && (
+          <div onClick={cereCod}
+               style={{ ...S.card, borderColor:T.warn, background:`${T.warn}12`,
+                        cursor:"pointer", marginBottom:16, display:"flex",
+                        gap:12, alignItems:"center" }}>
+            <div style={{ flex:1, minWidth:0, fontSize:13, lineHeight:1.6, color:T.muted }}>
+              <div style={{ fontWeight:800, color:T.text, marginBottom:3 }}>
+                Telefonul ăsta nu trimite nimic
+              </div>
+              Pontajele rămân doar aici şi nu ajung în rapoarte. Apasă ca să pui
+              codul de acces — îl ai în linkul primit, după „#cod=”.
+            </div>
+            <div style={{ ...S.mic(T.warn, "#1a1206"), flexShrink:0, fontWeight:700 }}>Pune codul</div>
+          </div>
+        )}
         <SfatInstalareIOS />
         {(mod === "atelier" || ecran === "terminal") && <Terminal {...{ pontaje, setPontaje, lucrari, operatori, posturi,
           operatorId, setOperatorId, postId, setPostId, arata, numeOp, numePost, lucrareaLui,
