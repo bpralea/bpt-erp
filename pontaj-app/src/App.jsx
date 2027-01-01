@@ -1,4 +1,5 @@
-import React, { useState, useEffect, useMemo, useRef } from "react";
+import React, { useState, useEffect, useMemo, useRef, useCallback } from "react";
+import { sincronizeaza, imbina, citesteCodDinAdresa, areCod, ultimaSinc, dispozitivId } from "./sinc.js";
 import { scrieXLSX, descarcaXLSX } from "./xlsx.js";
 import { raportPontaj, raportTimpi, lunaAcum, etichetaLuna } from "./rapoarte.js";
 import { qrSVG } from "./qr.js";
@@ -7,6 +8,7 @@ import {
   codFisa, parseCod, minute, deschisePePost, pornesteFisa, opresteFisa,
   suspecte, oreZi, timpiReali, citesteLucrari, construiesteTimpi, descarca,
   sosire, plecare, prezentaDeschisa, prezenteSuspecte, orePrezenta, ziLocala, csvPrezenta,
+  acum, setDecalaj,
 } from "./pontaj.js";
 
 // Aplicația stă pe o tabletă, în hală, lângă o mașină. Deci: contrast mare,
@@ -89,6 +91,29 @@ function SfatInstalareIOS() {
       <button
         onClick={() => { try { localStorage.setItem(CHEIE_SFAT, "1"); } catch {} setAscuns(true); }}
         style={{ ...S.mic(T.hover, T.dim), flexShrink:0 }}>✕</button>
+    </div>
+  );
+}
+
+/**
+ * Starea sincronizării, în antet. Mic, dar necesar: fără el, un telefon care
+ * n-a mai trimis de trei zile arată exact ca unul în regulă, şi se descoperă
+ * la salarii.
+ */
+function IndicatorSinc({ sinc, onClick }) {
+  const vechi = sinc.cand && (Date.now() - sinc.cand) > 2 * 3600000;
+  let culoare = T.dim, semn = "○", titlu = "Neconectat la depozitul comun";
+  if (sinc.stare === "merge")    { culoare = T.dim;  semn = "◍"; titlu = "Se sincronizează…"; }
+  else if (sinc.stare === "bine"){ culoare = vechi ? T.warn : T.ok; semn = "●";
+                                   titlu = "Sincronizat " + (sinc.cand ? fmtOra(sinc.cand) : ""); }
+  else if (sinc.stare === "eroare") { culoare = T.warn; semn = "●";
+                                      titlu = (sinc.eroare || "Nesincronizat") +
+                                        (sinc.cand ? ` · ultima reuşită ${fmtOra(sinc.cand)}` : " · niciodată"); }
+  else if (sinc.stare === "fara-cod") { culoare = T.warn; semn = "○"; titlu = "Telefonul n-are codul de acces"; }
+  return (
+    <div onClick={onClick} title={titlu} aria-label={titlu}
+         style={{ cursor:"pointer", color:culoare, fontSize:15, lineHeight:1, padding:"6px 4px" }}>
+      {semn}
     </div>
   );
 }
@@ -272,6 +297,55 @@ export default function App() {
 
   const sus = useMemo(() => suspecte(pontaje), [pontaje]);
   const susPrez = useMemo(() => prezenteSuspecte(prezente), [prezente]);
+
+  // ─── Sincronizarea cu depozitul comun ──────────────────────────────────────
+  // Local rămâne sursa imediată; serverul e cel comun. Pontarea nu aşteaptă
+  // niciodată reţeaua, iar ce n-a apucat să plece pleacă la următoarea rundă.
+  const [sinc, setSinc] = useState({ stare: "nepornit", cand: ultimaSinc(), eroare: null });
+  const dateRef = useRef({ prezente, pontaje, lucrari, mod });
+  dateRef.current = { prezente, pontaje, lucrari, mod };
+
+  // Identificatorul telefonului se naşte la prima pornire, nu la prima
+  // sincronizare reuşită: el decide în ce fişier de pe server scrie telefonul
+  // ăsta, şi trebuie să fie acelaşi şi dacă primeşte codul abia peste o lună.
+  useEffect(() => { dispozitivId(); citesteCodDinAdresa(); }, []);
+
+  const ruleaza = useCallback(async (tacut = true) => {
+    if (!areCod()) { setSinc(s => ({ ...s, stare:"fara-cod" })); return; }
+    setSinc(s => ({ ...s, stare:"merge" }));
+    const d = dateRef.current;
+    const r = await sincronizeaza({
+      prezente: d.prezente, pontaje: d.pontaje, lucrari: d.lucrari,
+      // Lucrările se trimit doar din birou: telefoanele din hală le primesc,
+      // nu le propun. Altfel o ştergere de pe un telefon ar învia-o de pe altul.
+      trimiteLucrari: d.mod === "birou",
+    });
+    if (!r.ok) {
+      setSinc({ stare:"eroare", cand: ultimaSinc(), eroare: r.eroare });
+      if (!tacut) arata(r.eroare, true);
+      return;
+    }
+    setPrezente(p => imbina(p, r.prezente));
+    setPontaje(p => imbina(p, r.pontaje));
+    if (d.mod !== "birou" && r.lucrari.length) {
+      setLucrari(l => {
+        const m = new Map(r.lucrari.map(x => [x.cod, x]));
+        for (const x of l) if (!m.has(x.cod)) m.set(x.cod, x);
+        return [...m.values()];
+      });
+    }
+    setSinc({ stare:"bine", cand: Date.now(), eroare:null });
+    if (!tacut) arata(`Sincronizat · ${r.dispozitive} dispozitive`);
+  }, []);
+
+  // La pornire, apoi din trei în trei minute, şi imediat ce revine semnalul.
+  useEffect(() => {
+    ruleaza();
+    const t = setInterval(() => ruleaza(), 180000);
+    const laNet = () => ruleaza();
+    window.addEventListener("online", laNet);
+    return () => { clearInterval(t); window.removeEventListener("online", laNet); };
+  }, [ruleaza]);
   const [sePoateInstala, instaleaza] = useInstalabil();
 
   // Dacă aplicația e deja deschisă și se adaugă #birou în bara de adrese,
@@ -303,6 +377,7 @@ export default function App() {
             ⤓ Instalează
           </button>
         )}
+        <IndicatorSinc sinc={sinc} onClick={() => ruleaza(false)} />
         {mod === "birou" && (sus.length + susPrez.length) > 0 && (
           <div onClick={() => setEcran("registru")} style={{ fontSize:12, color:T.warn, fontWeight:700, cursor:"pointer" }}>
             ⚠ {sus.length + susPrez.length}
@@ -366,7 +441,7 @@ function Terminal({ pontaje, setPontaje, lucrari, operatori, posturi, operatorId
     const r = sosire(prezente, operatorId);
     if (r.deja) return arata("Ești deja pontat ca prezent", true);
     setPrezente(r.prezente);
-    arata(`Sosire ${numeOp(operatorId)}, ora ${fmtOra(Date.now())}`);
+    arata(`Sosire ${numeOp(operatorId)}, ora ${fmtOra(acum())}`);
   };
 
   const laPlecare = () => {
@@ -380,7 +455,7 @@ function Terminal({ pontaje, setPontaje, lucrari, operatori, posturi, operatorId
     const r = plecare(prezente, operatorId);
     if (r.lipsa) return arata("Nu ai o sosire înregistrată", true);
     setPrezente(r.prezente);
-    arata(`Plecare ${numeOp(operatorId)}, ora ${fmtOra(Date.now())}`);
+    arata(`Plecare ${numeOp(operatorId)}, ora ${fmtOra(acum())}`);
   };
 
   const porneste = (c) => {
@@ -403,7 +478,7 @@ function Terminal({ pontaje, setPontaje, lucrari, operatori, posturi, operatorId
     setPontaje(opresteFisa(pontaje, activ.id, {
       qtyBun: bun === "" ? null : Number(bun), qtyRebut: Number(reb) || 0 }));
     setBun(""); setReb("");
-    arata(`Oprit după ${fmtDur(minute(activ.start, Date.now()))}`);
+    arata(`Oprit după ${fmtDur(minute(activ.start, acum()))}`);
   };
 
   const l = activ ? lucrareaLui(activ.cod) : null;
@@ -439,7 +514,7 @@ function Terminal({ pontaje, setPontaje, lucrari, operatori, posturi, operatorId
             <div style={{ flex:1, minWidth:0 }}>
               <div style={{ fontSize:12, color:T.ok, fontWeight:800, letterSpacing:.6 }}>ÎN HALĂ</div>
               <div style={{ fontSize:14, color:T.muted, marginTop:4 }}>
-                de la {fmtOra(prezentaAzi.sosire)} · {fmtDur(minute(prezentaAzi.sosire, Date.now()))}
+                de la {fmtOra(prezentaAzi.sosire)} · {fmtDur(minute(prezentaAzi.sosire, acum()))}
               </div>
             </div>
             <button onClick={laPlecare} style={{ ...S.btn(T.hover, T.rau), width:"auto", padding:"13px 20px" }}>
@@ -462,7 +537,7 @@ function Terminal({ pontaje, setPontaje, lucrari, operatori, posturi, operatorId
             {l?.qty ? ` · ${l.qty} buc de făcut` : ""}
           </div>
           <div style={{ fontSize:42, fontWeight:900, margin:"16px 0", fontVariantNumeric:"tabular-nums" }}>
-            {fmtDur(minute(activ.start, Date.now()))}
+            {fmtDur(minute(activ.start, acum()))}
           </div>
           {activ.faza !== "intrerupere" && (
             <div style={{ display:"grid", gap:12, gridTemplateColumns:"1fr 1fr", marginBottom:14 }}>

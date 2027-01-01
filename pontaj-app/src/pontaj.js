@@ -71,7 +71,16 @@ export function parseCod(s) {
   return { ofertaId: p[1], reperId: p[2], operatie: p.slice(3).join("|") };
 }
 
-const ts = () => Date.now();
+// Ceasul aplicaţiei. Implicit e cel al telefonului, dar după prima
+// sincronizare devine cel al serverului: `setDecalaj` primeşte diferenţa şi
+// toate orele din aplicaţie trec prin `acum()`. Aşa un telefon cu ceasul
+// greşit nu mai strică pontajul, şi rămâne corect şi offline, fiindcă
+// decalajul e reţinut, nu recalculat la fiecare apăsare.
+let decalajServer = 0;
+export const setDecalaj = (ms) => { decalajServer = Number(ms) || 0; };
+export const decalaj = () => decalajServer;
+export const acum = () => Date.now() + decalajServer;
+const ts = () => acum();
 export const minute = (a, b) => Math.max(0, (b - a) / 60000);
 
 /** Pontajele deschise pe un post (în mod normal cel mult unul). */

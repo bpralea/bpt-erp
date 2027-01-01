@@ -9,6 +9,43 @@ folder; se construiește și se deployează independent.
 Proiect nou, din același repo, cu **Root Directory = `pontaj-app`**.
 Framework: Vite. Restul se detectează singur.
 
+## Depozitul comun şi ceasul
+
+`api/sync.js`, pe Vercel Blob. Organizarea fişierelor e partea care contează:
+
+```
+pontaj/v1/d/<dispozitiv>/<AAAA-LL>.json   înregistrările unui telefon, pe o lună
+pontaj/v1/l/<dispozitiv>.json             lucrările trimise de pe acel telefon
+pontaj/v1/cheie.json                      codul de acces, fixat la prima folosire
+```
+
+**Fiecare telefon scrie doar în fişierele lui.** Nu există niciodată două
+scrieri pe acelaşi fişier, deci nu se poate pierde o înregistrare pentru că
+doi oameni au pontat în aceeaşi secundă. Cu un singur fişier comun, acea
+pierdere ar fi apărut rar, nereproductibil, şi s-ar fi văzut la salarii.
+
+Citirea adună toate fişierele. Implicit luna curentă şi cea dinainte; alte
+luni, cu `?luni=2026-12,2027-01`.
+
+**Ordinea pe telefon: local întâi, server după.** În hală pică semnalul, iar
+un pontaj care aşteaptă reţeaua ca să fie înregistrat e un pontaj pierdut.
+Ce n-a apucat să plece pleacă la runda următoare — din trei în trei minute,
+şi imediat ce revine semnalul.
+
+La îmbinare, pe acelaşi `id` câştigă înregistrarea **închisă**, nu cea mai
+nouă (`imbina` din `src/sinc.js`). Altfel o citire de pe server, luată dinainte
+ca cineva să apese Plecare, ar redeschide o prezenţă deja închisă.
+
+**Ceasul.** Serverul îşi trimite ora în fiecare răspuns; telefonul reţine
+decalajul şi ştampilează totul prin `acum()` din `pontaj.js`. Aşa un telefon cu
+ceasul greşit nu mai strică pontajul, şi rămâne corect şi offline, fiindcă
+decalajul e reţinut, nu recalculat. Nicăieri în aplicaţie nu se mai citeşte
+`Date.now()` direct pentru o înregistrare.
+
+**Codul de acces** se fixează la prima folosire şi apoi e obligatoriu. Ajunge
+pe telefoane prin link, ca şi `#birou`: `…/#cod=XXXXXX`. Se poate înlocui
+punând `PONTAJ_COD` în setările proiectului — aia are întâietate.
+
 ## Rapoartele Excel
 
 Tabul **Export**, cu alegerea lunii. Două fișiere, fiecare cu două foi:
