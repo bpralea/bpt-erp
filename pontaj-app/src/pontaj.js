@@ -24,7 +24,7 @@ export const OPERATORI_DEF = [
   { id: "simon",   nume: "Simon Dan",      posturi: ["hyundai","cmz"], schimb: 1, oreNorma: 8 },
   { id: "grigore", nume: "Grigore George", posturi: ["hyundai"],    schimb: 2, oreNorma: 8 },
   { id: "nicu",    nume: "Nicu Lazar",     posturi: ["pinacho"],    schimb: 1, oreNorma: 8 },
-  { id: "stefan",  nume: "Ștefan Fedel",   posturi: ["doosan"],     schimb: 1, oreNorma: 8 },
+  { id: "stefan",  nume: "Ștefan Fedeleș", posturi: ["doosan"],     schimb: 1, oreNorma: 8 },
   { id: "iulian",  nume: "Iulian Mihăilă", posturi: ["doosan"],     schimb: 2, oreNorma: 8 },
   { id: "tudor",   nume: "Tudor Posa",     posturi: ["fierastrau","morteza","finisare"], schimb: 1, oreNorma: 8 },
 ];

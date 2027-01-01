@@ -241,8 +241,21 @@ export default function App() {
   const [pontaje, setPontaje] = usePersist("bptp_pontaje", []);
   const [lucrari, setLucrari] = usePersist("bptp_lucrari", []);
   const [prezente, setPrezente] = usePersist("bptp_prezente", []);
-  const [operatori] = usePersist("bptp_operatori", OPERATORI_DEF);
-  const [posturi]   = usePersist("bptp_posturi",   POSTURI_DEF);
+  // Lista de oameni şi de posturi NU se salvează pe telefon, intenţionat.
+  // Cât timp se ţine în cod, o copie locală ar fi doar un cache care blochează
+  // actualizarea: am corectat un nume, am urcat, şi pe telefoanele care
+  // deschiseseră deja aplicaţia ar fi rămas tot cel vechi — exact capcana în
+  // care am intrat prima dată. Citite din cod la fiecare deschidere, orice
+  // modificare ajunge peste tot la următoarea pornire cu internet.
+  // Pontajele reţin `operatorId`, nu numele, deci redenumirea nu strică istoricul.
+  const operatori = OPERATORI_DEF;
+  const posturi   = POSTURI_DEF;
+
+  // Curăţăm copiile rămase din versiunile dinainte, ca să nu pară că aplicaţia
+  // are două surse de adevăr dacă se umblă prin datele telefonului.
+  useEffect(() => {
+    try { localStorage.removeItem("bptp_operatori"); localStorage.removeItem("bptp_posturi"); } catch {}
+  }, []);
   const [operatorId, setOperatorId] = usePersist("bptp_op", "");
   const [postId, setPostId]         = usePersist("bptp_post", "");
   const [mesaj, setMesaj] = useState(null);
