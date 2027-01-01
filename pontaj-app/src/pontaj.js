@@ -452,8 +452,8 @@ export function construiesteTimpi(pontaje, lucrari = [], schimburi = SCHIMBURI_D
   };
 }
 
-export function descarca(nume, continut) {
-  const b = new Blob([continut], { type: "application/json" });
+export function descarca(nume, continut, tip = "application/json") {
+  const b = new Blob([continut], { type: tip });
   const u = URL.createObjectURL(b);
   const a = document.createElement("a");
   a.href = u; a.download = nume; a.click();

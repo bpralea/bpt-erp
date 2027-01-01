@@ -5,7 +5,7 @@
  * Tot ce ţine de browser stă aici; regulile de clasificare stau în dosar.js,
  * ca să poată fi încercate fără browser.
  */
-import { unzipSync, strFromU8 } from "fflate";
+import { unzipSync, zipSync } from "fflate";
 import { repereDin, comandaDin, cantitatiDin, termenDin } from "./dosar.js";
 
 const ext = (n) => (String(n).split(".").pop() || "").toLowerCase();
@@ -106,5 +106,45 @@ export async function analizeazaDosar(fisiere) {
     comanda, client, termen, avertisment,
     repere: repere.map(r => ({ ...r, qty: qty.get(r.reper) ?? "" })),
     aruncate: cai.length - repere.reduce((s, r) => s + 1 + r.variante.length, 0),
+    // Ţinem fişierele ca să putem ştampila desenele fără o a doua încărcare:
+    // omul a dat dosarul o dată, nu-l mai punem să-l caute încă o dată.
+    intrari,
   };
+}
+
+const octetiiLui = async (intrare) =>
+  intrare.octeti ? intrare.octeti : new Uint8Array(await intrare.file.arrayBuffer());
+
+/**
+ * Pune QR-ul pe PDF-ul fiecărui reper şi împachetează totul într-un .zip.
+ * Desenele fără PDF sunt raportate, nu trecute sub tăcere: omul trebuie să
+ * ştie pentru care repere tot are nevoie de o fişă separată.
+ */
+export async function desenComanda(intrari, fise) {
+  const { pune } = await import("./stampila.js");
+  const iesire = {};
+  const fara = [];
+  for (const f of fise) {
+    // PDF-ul reperului: cel al cărui nume începe cu numărul reperului.
+    const candidat = intrari.find(x => {
+      const n = String(x.cale).split(/[\\/]/).pop();
+      return ext(n) === "pdf" && n.toLowerCase().startsWith(f.reper.toLowerCase() + ".");
+    }) || intrari.find(x => {
+      const n = String(x.cale).split(/[\\/]/).pop();
+      return ext(n) === "pdf" && n.toLowerCase().startsWith(f.reper.toLowerCase());
+    });
+    if (!candidat) { fara.push(f.reper); continue; }
+    try {
+      const out = await pune(await octetiiLui(candidat), f.cod,
+        `${f.reper} · ${f.qty} buc${f.oferta && f.oferta !== "MANUAL" ? " · com. " + f.oferta : ""}`);
+      iesire[`${f.reper}-QR.pdf`] = new Uint8Array(out);
+    } catch (e) {
+      fara.push(`${f.reper} (PDF-ul nu s-a lăsat modificat)`);
+    }
+  }
+  if (!Object.keys(iesire).length) {
+    throw new Error("N-am putut pune codul pe niciun desen. " +
+      (fara.length ? "Lipsesc PDF-urile pentru: " + fara.join(", ") : ""));
+  }
+  return { zip: zipSync(iesire, { level: 6 }), puse: Object.keys(iesire).length, fara };
 }

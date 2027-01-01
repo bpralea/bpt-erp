@@ -32,10 +32,12 @@ const toate = fisiere(DIST);
 const precache = toate
   .map((f) => "/" + relative(DIST, f).split(sep).join("/"))
   .filter((p) => p !== "/sw.js" && !p.endsWith(".map"))
-  // pdf.js (~2,7 MB) citeşte PDF-ul comenzii, şi asta se face la birou, cu
-  // internet. Precărcat, ar ateriza pe fiecare telefon din hală, care nu-l
-  // foloseşte niciodată. Rămâne să se descarce la nevoie.
-  .filter((p) => !/\/pdf(\.worker)?[-.]/.test(p))
+  // Bucăţile „birou-*" (pdf.js + pdf-lib, ~3 MB împreună) citesc şi scriu
+  // PDF-uri, iar asta se face la birou, cu internet. Precărcate, ar ateriza pe
+  // fiecare telefon din hală, care nu deschide niciodată un PDF. Numele vine
+  // din manualChunks, în vite.config.js — dacă se schimbă acolo, se schimbă
+  // şi aici, altfel filtrul tace şi lasă tot să treacă.
+  .filter((p) => !/\/birou-/.test(p) && !/\/pdf(\.worker)?[-.]/.test(p))
   .filter((p) => p !== "/index.html")   // e servit ca "/", îl adăugăm separat
   .sort();
 

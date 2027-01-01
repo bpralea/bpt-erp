@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useMemo, useRef, useCallback } from "react";
 import { sincronizeaza, imbina, citesteCodDinAdresa, areCod, ultimaSinc, dispozitivId } from "./sinc.js";
-import { analizeazaDosar } from "./incarcare.js";
+import { analizeazaDosar, desenComanda } from "./incarcare.js";
 import { scrieXLSX, descarcaXLSX } from "./xlsx.js";
 import { raportPontaj, raportTimpi, lunaAcum, etichetaLuna } from "./rapoarte.js";
 import { qrSVG } from "./qr.js";
@@ -643,14 +643,35 @@ function Lucrari({ lucrari, setLucrari, arata }) {
     }
   };
 
-  const confirmaDosar = () => {
+  // Fişele reperelor din propunere, fără a le crea încă: aceleaşi date ajung
+  // şi pe desen, şi în listă, deci se calculează o singură dată.
+  const fiseDinPropunere = () => {
     const comanda = (propunere.comanda || "").trim() || "MANUAL";
     const client = (propunere.client || "").trim();
-    const fise = propunere.repere.map(r => ({
+    return propunere.repere.map(r => ({
       cod: codFisa(comanda, r.reper), oferta: comanda, client, reper: r.reper,
       numePiesa: r.reper, qty: Number(r.qty) || 1, timpEstimatMin: null,
       termen: propunere.termen || "",
     }));
+  };
+
+  const desenele = async () => {
+    setOcupat(true);
+    try {
+      const { zip, puse, fara } = await desenComanda(propunere.intrari, fiseDinPropunere());
+      descarca(`desene-${(propunere.comanda || "comanda").trim()}-QR.zip`, zip,
+        "application/zip");
+      arata(fara.length
+        ? `${puse} desene cu QR · fără PDF: ${fara.join(", ")}`
+        : `${puse} desene cu QR, descărcate`);
+    } catch (e) {
+      arata(e?.message || String(e), true);
+    } finally { setOcupat(false); }
+  };
+
+  const confirmaDosar = () => {
+    const comanda = (propunere.comanda || "").trim() || "MANUAL";
+    const fise = fiseDinPropunere();
     setLucrari(p => {
       const m = new Map(p.map(x => [x.cod, x]));
       for (const f of fise) m.set(f.cod, f);
@@ -824,14 +845,25 @@ ${fise.map(l => `<div class="f">${qrSVG(l.cod, 132)}<div class="t">
             </div>
           ))}
 
-          <div style={{ display:"flex", gap:8, marginTop:14 }}>
-            <button onClick={confirmaDosar} disabled={!propunere.repere.length}
-              style={{ ...S.btn(T.accent), opacity: propunere.repere.length ? 1 : .45 }}>
+          <div style={{ display:"flex", gap:8, marginTop:14, flexWrap:"wrap" }}>
+            <button onClick={confirmaDosar} disabled={!propunere.repere.length || ocupat}
+              style={{ ...S.btn(T.accent), flex:"1 1 100%", opacity: propunere.repere.length ? 1 : .45 }}>
               Fă {nrFise(propunere.repere.length)}
             </button>
-            <button onClick={() => setPropunere(null)} style={{ ...S.btn(T.hover, T.dim), width:"auto", padding:"13px 18px" }}>
+            <button onClick={desenele} disabled={!propunere.repere.length || ocupat}
+              style={{ ...S.btn(T.hover, T.text), flex:"1 1 200px",
+                       opacity: (propunere.repere.length && !ocupat) ? 1 : .45 }}>
+              {ocupat ? "Lucrez…" : "⤓ Desenele cu QR pe ele"}
+            </button>
+            <button onClick={() => setPropunere(null)}
+              style={{ ...S.btn(T.hover, T.dim), flex:"0 0 auto", width:"auto", padding:"13px 18px" }}>
               Renunţ
             </button>
+          </div>
+          <div style={{ fontSize:11, color:T.dim, marginTop:10, lineHeight:1.6 }}>
+            Codul se pune în colţul din dreapta sus al desenului, pe fundal alb, şi
+            se scalează după mărimea foii — ca să rămână citibil şi dacă tipăreşti
+            un A2 redus pe A4. Originalele nu se ating; primeşti copii, într-un zip.
           </div>
         </div>
       )}

@@ -141,6 +141,32 @@ pdf.js e adus doar când chiar e de citit o comandă, şi e **scos din precache*
 2,7 MB pe fiecare telefon din hală, pentru ceva ce se face la birou, n-ar avea
 niciun rost.
 
+## QR direct pe desen
+
+În cardul de confirmare, butonul **⤓ Desenele cu QR pe ele** întoarce un `.zip`
+cu PDF-urile desenelor, fiecare purtând codul reperului în colţ. Originalele
+nu se ating.
+
+De ce pe desen şi nu pe o fişă separată: desenul oricum umblă cu piesa şi
+oricum se uită omul pe el. Două hârtii înseamnă că una se poate rătăci — şi
+exact aia cu codul s-ar rătăci, fiindcă e cea pe care n-o citeşte nimeni.
+
+Codul se desenează ca **dreptunghiuri, nu ca imagine**: rămâne curat la orice
+mărire şi pe orice imprimantă. Modulele vecine de pe acelaşi rând se unesc
+într-unul singur — altfel un cod de 29 de module ar însemna până la 841 de
+operaţii de desen pe pagină.
+
+**Mărimea e proporţională cu foaia** (`laturaPentru`), între 24 şi 60 mm.
+Desenele vin pe A2 sau A1 şi se tipăresc des reduse pe A4: un cod fix de
+28 mm pe A2 ar ajunge la 14 mm după reducere, prea mic pentru o cameră de
+telefon. Proporţional, rămâne pe la 18–25 mm după orice reducere uniformă.
+
+Sub cod stă un fundal alb cu chenar subţire: desenele au linii peste tot, iar
+un QR peste linii nu se citeşte.
+
+Verificat cap-coadă pe desenul real `148011-A.pdf` (A2): ştampilat, randat la
+200 dpi, decodat înapoi — acelaşi cod.
+
 ## Generatorul de fișe
 
 Tabul **Lucrări**. Fișele vin pe două căi, amândouă ajung în aceeași listă:
