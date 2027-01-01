@@ -162,7 +162,39 @@ function Scanner({ onCod, onClose }) {
   );
 }
 
+// Telefonul unui operator trebuie să facă un singur lucru: scanezi, îți alegi
+// numele și utilajul, pontezi. Lucrările, registrul și exportul sunt treaba
+// patronului — pe telefonul din hală sunt doar loc de greșeli („Golește tot"
+// e la două apăsări de Terminal).
+//
+// Deci fiecare dispozitiv are un rol, ținut local:
+//   "atelier" (implicit) — doar Terminalul, fără bară de navigare
+//   "birou"              — tot
+//
+// Deblocarea se face deschizând linkul cu #birou la coadă, o singură dată;
+// dispozitivul ține minte, deci merge și după instalarea pe ecranul principal
+// (aplicația instalată pornește de la "/", fără hash). Fără parolă: aici nu
+// ne apărăm de rău intenționat, ci de apăsat din greșeală.
+const CHEIE_MOD = "bptp_mod";
+const citesteMod = () => {
+  try {
+    const h = (location.hash || "").toLowerCase();
+    if (h === "#birou" || h === "#admin") {
+      localStorage.setItem(CHEIE_MOD, "birou");
+      history.replaceState(null, "", location.pathname + location.search);
+      return "birou";
+    }
+    if (h === "#atelier") {
+      localStorage.setItem(CHEIE_MOD, "atelier");
+      history.replaceState(null, "", location.pathname + location.search);
+      return "atelier";
+    }
+    return localStorage.getItem(CHEIE_MOD) === "birou" ? "birou" : "atelier";
+  } catch { return "atelier"; }
+};
+
 export default function App() {
+  const [mod, setMod] = useState(citesteMod);
   const [ecran, setEcran] = useState("terminal");
   const [pontaje, setPontaje] = usePersist("bptp_pontaje", []);
   const [lucrari, setLucrari] = usePersist("bptp_lucrari", []);
@@ -183,6 +215,15 @@ export default function App() {
   const sus = useMemo(() => suspecte(pontaje), [pontaje]);
   const [sePoateInstala, instaleaza] = useInstalabil();
 
+  // Dacă aplicația e deja deschisă și se adaugă #birou în bara de adrese,
+  // browserul nu reîncarcă pagina — schimbarea de hash e „aceeaşi pagină".
+  // Fără asta, linkul pare că nu face nimic şi omul crede că s-a stricat.
+  useEffect(() => {
+    const laHash = () => setMod(citesteMod());
+    window.addEventListener("hashchange", laHash);
+    return () => window.removeEventListener("hashchange", laHash);
+  }, []);
+
   return (
     <div style={{ fontFamily:"system-ui,-apple-system,'Segoe UI',sans-serif", background:T.bg,
                   minHeight:"100vh", color:T.text, paddingBottom:30 }}>
@@ -192,34 +233,47 @@ export default function App() {
                       alignItems:"center", justifyContent:"center", fontWeight:800, fontSize:17 }}>B</div>
         <div style={{ flex:1, minWidth:0 }}>
           <div style={{ fontWeight:800, fontSize:16, lineHeight:1.2 }}>Pontaj atelier</div>
-          <div style={{ fontSize:11, color:T.dim, letterSpacing:.6 }}>BPT-MOULDS</div>
+          <div style={{ fontSize:11, color:T.dim, letterSpacing:.6 }}>
+            BPT-MOULDS{mod === "birou" ? " · BIROU" : ""}
+          </div>
         </div>
         {sePoateInstala && (
           <button onClick={instaleaza} style={{ ...S.mic(T.accent, "#fff"), fontSize:12, padding:"7px 11px" }}>
             ⤓ Instalează
           </button>
         )}
-        {sus.length > 0 && (
+        {mod === "birou" && sus.length > 0 && (
           <div onClick={() => setEcran("registru")} style={{ fontSize:12, color:T.warn, fontWeight:700, cursor:"pointer" }}>
             ⚠ {sus.length}
           </div>
         )}
       </div>
 
-      <div style={{ display:"flex", gap:8, padding:"14px 18px 0", flexWrap:"wrap" }}>
-        {[["terminal","⏱ Terminal"],["lucrari","🏷 Lucrări"],["registru","📋 Registru"],["export","↑ Export"]]
-          .map(([id, et]) => (
-          <button key={id} onClick={() => setEcran(id)}
-            style={S.mic(ecran===id ? T.accent : T.hover, ecran===id ? "#fff" : T.muted)}>{et}</button>
-        ))}
-      </div>
+      {mod === "birou" && (
+        <div style={{ display:"flex", gap:8, padding:"14px 18px 0", flexWrap:"wrap", alignItems:"center" }}>
+          {[["terminal","⏱ Terminal"],["lucrari","🏷 Lucrări"],["registru","📋 Registru"],["export","↑ Export"]]
+            .map(([id, et]) => (
+            <button key={id} onClick={() => setEcran(id)}
+              style={S.mic(ecran===id ? T.accent : T.hover, ecran===id ? "#fff" : T.muted)}>{et}</button>
+          ))}
+          <button
+            onClick={() => {
+              if (!confirm("Treci acest telefon pe mod atelier?\n\nRămâne doar Terminalul. Ca să revii, deschizi linkul cu #birou la coadă.")) return;
+              try { localStorage.setItem(CHEIE_MOD, "atelier"); } catch {}
+              setEcran("terminal"); setMod("atelier");
+            }}
+            style={{ ...S.mic(T.hover, T.dim), marginLeft:"auto" }}>
+            → mod atelier
+          </button>
+        </div>
+      )}
 
       <div style={{ padding:18, maxWidth:680 }}>
-        {ecran === "terminal" && <Terminal {...{ pontaje, setPontaje, lucrari, operatori, posturi,
+        {(mod === "atelier" || ecran === "terminal") && <Terminal {...{ pontaje, setPontaje, lucrari, operatori, posturi,
           operatorId, setOperatorId, postId, setPostId, arata, numeOp, numePost, lucrareaLui }} />}
-        {ecran === "lucrari"  && <Lucrari  {...{ lucrari, setLucrari, arata }} />}
-        {ecran === "registru" && <Registru {...{ pontaje, setPontaje, operatori, sus, numeOp, numePost }} />}
-        {ecran === "export"   && <Export   {...{ pontaje, lucrari, arata }} />}
+        {mod === "birou" && ecran === "lucrari"  && <Lucrari  {...{ lucrari, setLucrari, arata }} />}
+        {mod === "birou" && ecran === "registru" && <Registru {...{ pontaje, setPontaje, operatori, sus, numeOp, numePost }} />}
+        {mod === "birou" && ecran === "export"   && <Export   {...{ pontaje, lucrari, arata }} />}
       </div>
 
       {mesaj && (
