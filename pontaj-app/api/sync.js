@@ -77,13 +77,6 @@ const curat = (s, lung = 64) => String(s || "").replace(/[^A-Za-z0-9_-]/g, "").s
 export default async function handler(req, res) {
   res.setHeader("Cache-Control", "no-store");
 
-  if (!process.env.BLOB_READ_WRITE_TOKEN) {
-    return raspunde(res, 503, {
-      eroare: "Depozitul comun nu e conectat încă. În Vercel: proiectul pontajului → Storage → " +
-              "Create Database → Blob → conectează-l la proiect.",
-    });
-  }
-
   try {
     if (req.method === "GET") {
       const cod = req.query.cod;
@@ -151,6 +144,19 @@ export default async function handler(req, res) {
     res.setHeader("Allow", "GET, POST");
     return raspunde(res, 405, { eroare: "Metodă nepermisă" });
   } catch (e) {
-    return raspunde(res, 500, { eroare: String(e?.message || e) });
+    // Nu verificăm dinainte existenţa unei variabile de mediu anume: Vercel
+    // leagă depozitul şi prin OIDC, fără BLOB_READ_WRITE_TOKEN, iar o
+    // verificare pe numele variabilei ar raporta „neconectat" cu depozitul
+    // legat şi funcţional. Încercăm, şi traducem eşecul după ce spune el.
+    const m = String(e?.message || e);
+    const neconectat = /No token found|BLOB_READ_WRITE_TOKEN|store not found|Access denied|forbidden|unauthorized/i
+      .test(m) || e?.name === "BlobStoreNotFoundError" || e?.name === "BlobAccessError";
+    return raspunde(res, neconectat ? 503 : 500, {
+      eroare: neconectat
+        ? "Depozitul comun nu răspunde. În Vercel: depozitul Blob `pontaj` → Connections → " +
+          "proiectul bpt-erp-ql14 trebuie conectat, şi proiectul reconstruit după aceea. " +
+          "Detaliu: " + m
+        : m,
+    });
   }
 }
