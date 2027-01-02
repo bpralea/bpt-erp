@@ -70,13 +70,21 @@ export function schimbulLui(ms, schimburi = SCHIMBURI_DEF) {
   return 2;
 }
 
+// O singură fază de lucru, nu două. Separarea pregătire/producţie spunea ceva
+// despre preţ — reglajul se împarte la lot, producţia se înmulţeşte cu el —
+// dar îi cerea omului o decizie la fiecare pornire, iar o decizie luată greşit
+// de o sută de ori e mai rea decât una pe care n-o iei deloc.
 export const FAZE = [
-  { id: "pregatire", nume: "Pregătire", desc: "prindere, reglaj, prima piesă bună" },
-  { id: "productie", nume: "Producție", desc: "piese în serie" },
+  { id: "productie", nume: "Indexare timpi de lucru", desc: "reglaj, prelucrare, tot ce se lucrează la piesă" },
   // id-ul rămâne "intrerupere": e scris în pontajele deja înregistrate şi în
   // regula care le scoate din calculul timpilor.
   { id: "intrerupere", nume: "Pauză prelucrare", desc: "pană sculă, lipsă material, altceva" },
 ];
+
+// Fazele scoase din interfaţă, păstrate ca să se poată citi pontajele vechi.
+const FAZE_VECHI = [{ id: "pregatire", nume: "Pregătire" }];
+export const numeFaza = (id) =>
+  [...FAZE, ...FAZE_VECHI].find(f => f.id === id)?.nume || id || "";
 
 // Un cod de fișă identifică exact o operație pe un reper dintr-o ofertă.
 // Codul identifică REPERUL dintr-o comandă, atât. Nu şi operaţia: aia se află

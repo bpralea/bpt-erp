@@ -8,7 +8,7 @@ import {
   POSTURI_DEF, OPERATORI_DEF, SCHIMBURI_DEF, FAZE,
   codFisa, parseCod, minute, deschisePePost, pornesteFisa, opresteFisa,
   suspecte, oreZi, timpiReali, citesteLucrari, construiesteTimpi, descarca,
-  sosire, plecare, prezentaDeschisa, prezenteSuspecte, orePrezenta, ziLocala, csvPrezenta,
+  sosire, plecare, prezentaDeschisa, prezenteSuspecte, orePrezenta, ziLocala, csvPrezenta, numeFaza,
   operatiaPostului,
   acum, setDecalaj,
 } from "./pontaj.js";
@@ -506,6 +506,41 @@ function Terminal({ pontaje, setPontaje, lucrari, operatori, posturi, operatorId
       : `Pornit: ${l?.numePiesa || p.reperId} · ${op}`);
   };
 
+  // Ceasul din banda de stare trebuie sa mearga, altfel "MERGE" arata mort.
+  const [, bate] = useState(0);
+  useEffect(() => {
+    if (!activ && !prezentaAzi) return;
+    const t = setInterval(() => bate(n => n + 1), 1000);
+    return () => clearInterval(t);
+  }, [activ, prezentaAzi]);
+
+  /**
+   * Pauza inchide fisa curenta si deschide una de pauza pe acelasi reper.
+   * Bucatile scrise pana acum se trec pe fisa inchisa; campul gol inseamna 0,
+   * si e corect: eticheta cere "facute ACUM", deci ce urmeaza se adauga.
+   */
+  const intraInPauza = () => {
+    if (!activ) return;
+    const cod = activ.cod, reper = activ.numeReper, op = activ.operatie;
+    let next = opresteFisa(pontaje, activ.id, {
+      qtyBun: Number(bun) || 0, qtyRebut: Number(reb) || 0,
+    });
+    const r = pornesteFisa(next, { cod, postId, operatorId, faza: "intrerupere",
+                                   numeReper: reper, operatie: op });
+    setPontaje(r.pontaje); setBun(""); setReb(""); setFaza("productie");
+    arata("Pauză — ceasul merge separat");
+  };
+
+  const reiaLucrul = () => {
+    if (!activ) return;
+    const cod = activ.cod, reper = activ.numeReper, op = activ.operatie;
+    let next = opresteFisa(pontaje, activ.id, {});
+    const r = pornesteFisa(next, { cod, postId, operatorId, faza: "productie",
+                                   numeReper: reper, operatie: op });
+    setPontaje(r.pontaje); setFaza("productie");
+    arata("Reluat: " + reper);
+  };
+
   const opreste = () => {
     if (!activ) return;
     if (activ.faza === "productie" && bun === "") return arata("Scrie câte bucăți bune ai făcut în repriza asta", true);
@@ -517,83 +552,146 @@ function Terminal({ pontaje, setPontaje, lucrari, operatori, posturi, operatorId
 
   const l = activ ? lucrareaLui(activ.cod) : null;
 
+  // ─── Starea postului, ca un semafor ────────────────────────────────────────
+  // Operatorul trebuie să ştie din capul scării ce face utilajul, fără să
+  // citească. Deci starea nu e o etichetă într-un colţ: e culoarea benzii de
+  // sus, pe toată lăţimea, şi cifra mare din ea.
+  const stare = !prezentaAzi ? "nepontat"
+              : !activ ? "liber"
+              : activ.faza === "intrerupere" ? "pauza"
+              : activ.faza === "pregatire" ? "pregatire"
+              : "merge";
+
+  const BANDA = {
+    nepontat:  { fond:"#1c2128", text:T.muted,   eticheta:"NEPONTAT" },
+    liber:     { fond:"#232c36", text:T.text,    eticheta:"ÎN HALĂ" },
+    pregatire: { fond:"#2d7ff9", text:"#04142e", eticheta:"PREGĂTIRE" },
+    merge:     { fond:"#14b85a", text:"#04210f", eticheta:"MERGE" },
+    pauza:     { fond:"#f0a020", text:"#23160104", eticheta:"PAUZĂ" },
+  }[stare];
+  const peBanda = stare === "pregatire" ? "#04142e" : stare === "merge" ? "#04210f"
+                : stare === "pauza" ? "#241701" : T.text;
+
   return (
     <div style={{ display:"flex", flexDirection:"column", gap:16 }}>
-      <div style={S.card}>
-        {/* Unul sub altul, pe toată lățimea: alăturate, se tăiau şi numele
-            („Grigore Georg…"), şi utilajele („Strung CNC C…"). Pe un post de
-            pontaj, citirea numelui corect e tot ce contează. */}
-        <div style={{ display:"grid", gap:12, gridTemplateColumns:"1fr" }}>
-          <div>
-            <div style={S.lbl}>Nume</div>
-            <select style={S.inp} value={operatorId} onChange={e => setOperatorId(e.target.value)}>
-              <option value="">— alege —</option>
-              {operatori.map(o => <option key={o.id} value={o.id}>{o.nume}</option>)}
-            </select>
-          </div>
-          <div>
-            <div style={S.lbl}>Utilajul</div>
-            <select style={S.inp} value={postId} onChange={e => setPostId(e.target.value)}>
-              <option value="">— alege —</option>
-              {posturi.map(p => <option key={p.id} value={p.id}>{p.nume}</option>)}
-            </select>
-          </div>
-        </div>
-      </div>
 
-      {operatorId && (
-        prezentaAzi ? (
-          <div style={{ ...S.card, borderColor:T.ok, background:`${T.ok}0e`,
-                        display:"flex", alignItems:"center", gap:14 }}>
-            <div style={{ flex:1, minWidth:0 }}>
-              <div style={{ fontSize:12, color:T.ok, fontWeight:800, letterSpacing:.6 }}>ÎN HALĂ</div>
-              <div style={{ fontSize:14, color:T.muted, marginTop:4 }}>
-                de la {fmtOra(prezentaAzi.sosire)} · {fmtDur(minute(prezentaAzi.sosire, acum()))}
-              </div>
+      {/* Banda de stare, pe toată lăţimea ecranului: marginile negative ies din
+          căptuşeala paginii, ca să nu rămână rame în jurul culorii. */}
+      <div style={{ margin:"-18px -18px 0", padding:"20px 18px",
+                    background:BANDA.fond, color:peBanda }}>
+        <div style={{ display:"flex", alignItems:"center", gap:10 }}>
+          <div style={{ width:12, height:12, borderRadius:"50%", background:peBanda,
+                        opacity: stare === "nepontat" ? .45 : 1 }} />
+          <div style={{ fontSize:14, fontWeight:800, letterSpacing:1.8 }}>{BANDA.eticheta}</div>
+          <div style={{ flex:1 }} />
+          {activ && (
+            <div style={{ fontSize:13, fontWeight:700, opacity:.75 }}>
+              {activ.operatie || numeFaza(activ.faza)}
             </div>
-            <button onClick={laPlecare} style={{ ...S.btn(T.hover, T.rau), width:"auto", padding:"13px 18px" }}>
-              La revedere — am plecat
-            </button>
+          )}
+        </div>
+
+        {activ ? (
+          <>
+            <div style={{ fontSize:48, fontWeight:800, letterSpacing:-1.2, lineHeight:1.05,
+                          marginTop:8, fontVariantNumeric:"tabular-nums" }}>
+              {fmtDur(minute(activ.start, acum()))}
+            </div>
+            <div style={{ fontSize:17, fontWeight:700, opacity:.85, marginTop:2 }}>
+              {activ.numeReper}{l?.qty ? ` · ${l.qty} buc de făcut` : ""}
+            </div>
+            <div style={{ fontSize:12, opacity:.6, marginTop:2 }}>
+              {numePost(activ.postId)} · {numeOp(activ.operatorId)} · de la {fmtOra(activ.start)}
+            </div>
+          </>
+        ) : prezentaAzi ? (
+          <div style={{ fontSize:15, opacity:.75, marginTop:7 }}>
+            de la {fmtOra(prezentaAzi.sosire)} · {fmtDur(minute(prezentaAzi.sosire, acum()))}
+            {postId ? ` · ${numePost(postId)}` : ""}
           </div>
         ) : (
-          <button onClick={laSosire} style={{ ...S.btn(T.ok, "#08120c"), fontSize:17, padding:"17px" }}>
-            Salut — am ajuns
-          </button>
-        )
+          <div style={{ fontSize:15, opacity:.75, marginTop:7 }}>
+            Apasă „Salut" când ajungi în hală.
+          </div>
+        )}
+      </div>
+
+      {/* Cine şi unde. Ascuns cât timp merge ceva: atunci nu se schimbă. */}
+      {!activ && (
+        <div style={S.card}>
+          <div style={{ display:"grid", gap:12, gridTemplateColumns:"1fr" }}>
+            <div>
+              <div style={S.lbl}>Nume</div>
+              <select style={S.inp} value={operatorId} onChange={e => setOperatorId(e.target.value)}>
+                <option value="">— alege —</option>
+                {operatori.map(o => <option key={o.id} value={o.id}>{o.nume}</option>)}
+              </select>
+            </div>
+            <div>
+              <div style={S.lbl}>Utilajul</div>
+              <select style={S.inp} value={postId} onChange={e => setPostId(e.target.value)}>
+                <option value="">— alege —</option>
+                {posturi.map(p => <option key={p.id} value={p.id}>{p.nume}</option>)}
+              </select>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {operatorId && !prezentaAzi && (
+        <button onClick={laSosire} style={{ ...S.btn("#14b85a", "#04210f"), fontSize:19, padding:"22px" }}>
+          Salut — am ajuns
+        </button>
       )}
 
       {activ ? (
-        <div style={{ ...S.card, borderColor:T.ok, background:`${T.ok}0e` }}>
-          <div style={{ fontSize:12, color:T.ok, fontWeight:800, letterSpacing:.6 }}>ÎN LUCRU</div>
-          <div style={{ fontSize:23, fontWeight:800, marginTop:5 }}>{activ.numeReper}</div>
-          <div style={{ fontSize:13, color:T.muted, marginTop:5 }}>
-            {activ.operatie ? activ.operatie + " · " : ""}{FAZE.find(f => f.id === activ.faza)?.nume} · {numeOp(activ.operatorId)} · de la {fmtOra(activ.start)}
-            {l?.qty ? ` · ${l.qty} buc de făcut` : ""}
-          </div>
-          <div style={{ fontSize:42, fontWeight:900, margin:"16px 0", fontVariantNumeric:"tabular-nums" }}>
-            {fmtDur(minute(activ.start, acum()))}
-          </div>
+        <div style={{ display:"flex", flexDirection:"column", gap:11 }}>
           {activ.faza !== "intrerupere" && (
-            <div style={{ display:"grid", gap:12, gridTemplateColumns:"1fr 1fr", marginBottom:14 }}>
-              <div><div style={S.lbl}>Bucăți bune făcute acum</div>
-                <input style={S.inp} inputMode="numeric" value={bun} onChange={e => setBun(e.target.value)}
-                  placeholder={l?.qty ? String(l.qty) : "ex. 12"} /></div>
-              <div><div style={S.lbl}>Rebut</div>
-                <input style={S.inp} inputMode="numeric" value={reb} onChange={e => setReb(e.target.value)} placeholder="0" /></div>
+            <div style={S.card}>
+              <div style={{ display:"grid", gap:12, gridTemplateColumns:"1fr 1fr" }}>
+                <div><div style={S.lbl}>Bucăți bune acum</div>
+                  <input style={S.inp} inputMode="numeric" value={bun} onChange={e => setBun(e.target.value)}
+                    placeholder={l?.qty ? String(l.qty) : "ex. 12"} /></div>
+                <div><div style={S.lbl}>Rebut</div>
+                  <input style={S.inp} inputMode="numeric" value={reb} onChange={e => setReb(e.target.value)} placeholder="0" /></div>
+              </div>
             </div>
           )}
-          <button onClick={opreste} style={S.btn(T.rau)}>■ Oprește</button>
+
+          <button onClick={opreste} style={{ ...S.btn(T.hover, T.text), fontSize:19, padding:"22px",
+                    display:"flex", alignItems:"center", justifyContent:"flex-start", gap:14 }}>
+            <span style={{ width:12, height:12, borderRadius:"50%", background:T.dim, flexShrink:0 }} />
+            Gata — am terminat
+          </button>
+
+          {activ.faza === "intrerupere" ? (
+            <button onClick={reiaLucrul} style={{ ...S.btn("#14b85a", "#04210f"), fontSize:19, padding:"22px",
+                      display:"flex", alignItems:"center", justifyContent:"flex-start", gap:14 }}>
+              <span style={{ width:12, height:12, borderRadius:"50%", background:"#04210f", flexShrink:0 }} />
+              Reia lucrul
+            </button>
+          ) : (
+            <button onClick={intraInPauza} style={{ ...S.btn(T.hover, T.text), fontSize:19, padding:"22px",
+                      display:"flex", alignItems:"center", justifyContent:"flex-start", gap:14 }}>
+              <span style={{ width:12, height:12, borderRadius:"50%", background:T.warn, flexShrink:0 }} />
+              Pauză prelucrare
+              <span style={{ flex:1 }} />
+              <span style={{ fontSize:13, fontWeight:600, color:T.dim }}>sculă, material</span>
+            </button>
+          )}
+
+          <button onClick={() => setScan(true)} style={{ ...S.mic(T.hover, T.muted), padding:"15px" }}>
+            📷 Altă piesă — predau fișa asta
+          </button>
         </div>
       ) : (
         <div style={S.card}>
-          <div style={S.lbl}>Ce faci acum</div>
-          <div style={{ display:"flex", gap:8, marginBottom:16, flexWrap:"wrap" }}>
-            {FAZE.map(f => (
-              <button key={f.id} onClick={() => setFaza(f.id)} title={f.desc}
-                style={S.mic(faza===f.id ? T.accent : T.hover, faza===f.id ? "#fff" : T.muted)}>{f.nume}</button>
-            ))}
-          </div>
-          <button onClick={() => setScan(true)} style={{ ...S.btn(T.accent), marginBottom:14 }}>📷 Scanează fișa</button>
+          {/* Nicio alegere înainte de scanare: cât timp lucrul e singura fază
+              posibilă, un rând de butoane ar fi fost doar o apăsare în plus.
+              Pauza se ia din ecranul de lucru, când chiar se întâmplă. */}
+          <button onClick={() => setScan(true)} style={{ ...S.btn(T.accent), marginBottom:14, fontSize:19, padding:"22px" }}>
+            📷 Scanează fișa
+          </button>
           <div style={S.lbl}>sau tastează codul de pe fișă</div>
           <div style={{ display:"flex", gap:9 }}>
             <input style={{ ...S.inp, flex:1 }} value={cod} onChange={e => setCod(e.target.value)}
@@ -611,7 +709,7 @@ function Terminal({ pontaje, setPontaje, lucrari, operatori, posturi, operatorId
             <div style={{ minWidth:0 }}>
               <div style={{ fontWeight:600 }}>{p.numeReper}</div>
               <div style={{ color:T.dim, fontSize:11 }}>
-                {numeOp(p.operatorId)} · {FAZE.find(f=>f.id===p.faza)?.nume}{p.inchisDe === "predare" && " · predat"}
+                {numeOp(p.operatorId)} · {numeFaza(p.faza)}{p.inchisDe === "predare" && " · predat"}
               </div>
             </div>
             <div style={{ textAlign:"right", color:T.muted, fontSize:13, whiteSpace:"nowrap" }}>
@@ -623,6 +721,12 @@ function Terminal({ pontaje, setPontaje, lucrari, operatori, posturi, operatorId
         {pontaje.filter(p => p.postId === postId).length === 0 &&
           <div style={{ color:T.dim, fontSize:14 }}>Nimic încă pe postul ăsta.</div>}
       </div>
+
+      {prezentaAzi && (
+        <button onClick={laPlecare} style={{ ...S.mic(T.hover, T.rau), padding:"15px" }}>
+          La revedere — am plecat
+        </button>
+      )}
 
       {scan && <Scanner onCod={porneste} onClose={() => setScan(false)} />}
     </div>
@@ -1157,7 +1261,7 @@ function Registru({ pontaje, setPontaje, operatori, sus, numeOp, numePost, preze
                       {p.suspect && <span style={{ color:T.warn, fontWeight:700 }}> ⚠</span>}
                     </div>
                     <div style={{ color:T.dim, fontSize:11 }}>
-                      {p.operatie ? p.operatie + " · " : ""}{FAZE.find(f => f.id === p.faza)?.nume || p.faza}
+                      {p.operatie ? p.operatie + " · " : ""}{numeFaza(p.faza) || p.faza}
                       {" · "}{numeOp(p.operatorId)} · {numePost(p.postId)}
                       {p.qtyBun != null ? ` · ${p.qtyBun} buc` : ""}
                     </div>
