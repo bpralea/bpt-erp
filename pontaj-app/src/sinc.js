@@ -121,7 +121,7 @@ export async function sincronizeaza({ prezente, pontaje, lucrari, luni, trimiteL
     return {
       ok: true,
       prezente: dG.prezente || [], pontaje: dG.pontaje || [], lucrari: dG.lucrari || [],
-      dispozitive: dG.dispozitive || 0,
+      dispozitive: Array.isArray(dG.dispozitive) ? dG.dispozitive : [],
     };
   } catch (e) {
     return { ok: false, eroare: "Fără legătură cu serverul" };

@@ -346,6 +346,8 @@ export default function App() {
   // Local rămâne sursa imediată; serverul e cel comun. Pontarea nu aşteaptă
   // niciodată reţeaua, iar ce n-a apucat să plece pleacă la următoarea rundă.
   const [sinc, setSinc] = useState({ stare: "nepornit", cand: ultimaSinc(), eroare: null });
+  // Ce telefoane au trimis, ca sa se vada din birou care tace.
+  const [dispozitive, setDispozitive] = useState([]);
   const dateRef = useRef({ prezente, pontaje, lucrari, mod });
   dateRef.current = { prezente, pontaje, lucrari, mod };
 
@@ -389,7 +391,9 @@ export default function App() {
       });
     }
     setSinc({ stare:"bine", cand: Date.now(), eroare:null });
-    if (!tacut) arata(`Sincronizat · ${r.dispozitive} ${r.dispozitive === 1 ? "dispozitiv" : "dispozitive"}`);
+    setDispozitive(r.dispozitive);
+    const n = r.dispozitive.length;
+    if (!tacut) arata(`Sincronizat · ${n} ${n === 1 ? "dispozitiv" : "dispozitive"}`);
   }, []);
 
   // La pornire, apoi din trei în trei minute, şi imediat ce revine semnalul.
@@ -481,7 +485,7 @@ export default function App() {
           prezente, setPrezente }} />}
         {mod === "birou" && ecran === "lucrari"  && <Lucrari  {...{ lucrari, setLucrari, arata }} />}
         {mod === "birou" && ecran === "registru" && <Registru {...{ pontaje, setPontaje, operatori, sus, numeOp, numePost, prezente, setPrezente }} />}
-        {mod === "birou" && ecran === "export"   && <Export   {...{ pontaje, lucrari, prezente, operatori, posturi, arata, ruleaza, sinc }} />}
+        {mod === "birou" && ecran === "export"   && <Export   {...{ pontaje, lucrari, prezente, operatori, posturi, arata, ruleaza, sinc, dispozitive }} />}
       </div>
 
       {mesaj && (
@@ -633,18 +637,20 @@ function Terminal({ pontaje, setPontaje, lucrari, operatori, posturi, operatorId
   // Operatorul trebuie să ştie din capul scării ce face utilajul, fără să
   // citească. Deci starea nu e o etichetă într-un colţ: e culoarea benzii de
   // sus, pe toată lăţimea, şi cifra mare din ea.
-  const stare = !prezentaAzi ? "nepontat"
-              : !activ ? "liber"
-              : activ.faza === "intrerupere" ? "pauza"
-              : activ.faza === "pregatire" ? "pregatire"
-              : "merge";
+  // O fisa pornita decide culoarea, chiar daca omul nu e pontat. Prezenta
+  // conteaza doar cand nu merge nimic. Altfel utilajul putea sa taie de doua
+  // ore si banda sa scrie linistit NEPONTAT — exact ce nu vrem sa nu se vada.
+  const stare = activ
+              ? (activ.faza === "intrerupere" ? "pauza"
+               : activ.faza === "pregatire"   ? "pregatire" : "merge")
+              : !prezentaAzi ? "nepontat" : "liber";
 
   const BANDA = {
-    nepontat:  { fond:"#1c2128", text:T.muted,   eticheta:"NEPONTAT" },
-    liber:     { fond:"#232c36", text:T.text,    eticheta:"ÎN HALĂ" },
-    pregatire: { fond:"#2d7ff9", text:"#04142e", eticheta:"PREGĂTIRE" },
-    merge:     { fond:"#14b85a", text:"#04210f", eticheta:"MERGE" },
-    pauza:     { fond:"#f0a020", text:"#23160104", eticheta:"PAUZĂ" },
+    nepontat:  { fond:"#1c2128", eticheta:"NEPONTAT" },
+    liber:     { fond:"#232c36", eticheta:"ÎN HALĂ" },
+    pregatire: { fond:"#2d7ff9", eticheta:"PREGĂTIRE" },
+    merge:     { fond:"#14b85a", eticheta:"MERGE" },
+    pauza:     { fond:"#f0a020", eticheta:"PAUZĂ" },
   }[stare];
   const peBanda = stare === "pregatire" ? "#04142e" : stare === "merge" ? "#04210f"
                 : stare === "pauza" ? "#241701" : T.text;
@@ -680,6 +686,14 @@ function Terminal({ pontaje, setPontaje, lucrari, operatori, posturi, operatorId
             <div style={{ fontSize:12, opacity:.6, marginTop:2 }}>
               {numePost(activ.postId)} · {numeOp(activ.operatorId)} · de la {fmtOra(activ.start)}
             </div>
+            {/* Fisa merge, dar omul nu figureaza in hala. Orele lui nu se
+                socotesc nicaieri cat timp e asa. */}
+            {!prezentaAzi && (
+              <div style={{ fontSize:13, fontWeight:700, marginTop:8, padding:"7px 10px",
+                            borderRadius:8, background:"rgba(0,0,0,.22)" }}>
+                Nu eşti pontat — apasă „Salut" ca să ţi se numere orele.
+              </div>
+            )}
           </>
         ) : prezentaAzi ? (
           <div style={{ fontSize:15, opacity:.75, marginTop:7 }}>
@@ -1247,8 +1261,48 @@ function Registru({ pontaje, setPontaje, operatori, sus, numeOp, numePost, preze
     return [...m.values()].sort((a, b) => b.min - a.min);
   }, [aleZilei]);
 
+  // Fisele pornite si neinchise, din toate zilele. Cat timp o fisa e deschisa
+  // nu are durata, deci nu apare nici in timpii masurati, nici in Excel — si
+  // atunci pare ca pontajul "nu s-a inregistrat". Aici se vede ca e pornit.
+  const inLucru = useMemo(
+    () => pontaje.filter(p => !p.stop).sort((a, b) => a.start - b.start),
+    [pontaje]);
+
   return (
     <div style={{ display:"flex", flexDirection:"column", gap:16 }}>
+      {inLucru.length > 0 && (
+        <div style={{ ...S.card, borderColor:T.ok }}>
+          <div style={{ ...S.lbl, color:T.ok }}>Acum în lucru — {inLucru.length}</div>
+          {inLucru.map(p => {
+            const min = minute(p.start, acum());
+            const vechi = min > 600;   // peste zece ore: aproape sigur uitata
+            return (
+              <div key={p.id} style={{ display:"flex", gap:10, alignItems:"baseline",
+                                       padding:"10px 0", borderTop:`1px solid ${T.border}` }}>
+                <div style={{ flex:1, minWidth:0 }}>
+                  <div style={{ fontWeight:700 }}>{p.numeReper || p.cod}</div>
+                  <div style={{ fontSize:11, color:T.dim, marginTop:3 }}>
+                    {numePost(p.postId)} · {numeOp(p.operatorId)} · de la {fmtOra(p.start)}
+                    {ziLocala(p.start) !== azi() ? ` (${ziLocala(p.start)})` : ""}
+                  </div>
+                </div>
+                <div style={{ fontWeight:700, fontVariantNumeric:"tabular-nums",
+                              color: vechi ? T.warn : T.ok, whiteSpace:"nowrap" }}>
+                  {fmtDur(min)}
+                </div>
+              </div>
+            );
+          })}
+          <div style={{ fontSize:11, color:T.dim, marginTop:12, lineHeight:1.6 }}>
+            Astea sunt pornite, nu terminate. O fişă capătă durată abia când se
+            apasă „Gata — am terminat" cu numărul de bucăţi — până atunci nu
+            intră nici la timpii măsuraţi, nici în Excel.
+            {inLucru.some(p => minute(p.start, acum()) > 600) &&
+              " Cele galbene trec de zece ore: probabil s-a uitat oprirea."}
+          </div>
+        </div>
+      )}
+
       <div style={S.card}>
         <input type="date" value={zi} onChange={e => setZi(e.target.value)}
           style={{ ...S.inp, marginBottom:14 }} />
@@ -1380,7 +1434,7 @@ function Registru({ pontaje, setPontaje, operatori, sus, numeOp, numePost, preze
 }
 
 // ─── Export către ofertare ───────────────────────────────────────────────────
-function Export({ pontaje, lucrari, prezente, operatori, posturi, arata, ruleaza, sinc }) {
+function Export({ pontaje, lucrari, prezente, operatori, posturi, arata, ruleaza, sinc, dispozitive }) {
   const t = useMemo(() => construiesteTimpi(pontaje, lucrari), [pontaje, lucrari]);
   const [luna, setLuna] = useState(lunaAcum);
   const pz = prezente || [];
@@ -1400,8 +1454,66 @@ function Export({ pontaje, lucrari, prezente, operatori, posturi, arata, ruleaza
   const descPontaj    = () => scrie(`pontaj-${luna}.xlsx`, raportPontaj(pz, pontaje, operatori, luna));
   const descTimpi     = () => scrie(`timpi-${luna}.xlsx`, raportTimpi(pontaje, lucrari, operatori, posturi, luna));
   const descTimpiTot  = () => scrie(`timpi-tot-${azi()}.xlsx`, raportTimpi(pontaje, lucrari, operatori, posturi, null));
+  const alMeu = dispozitivId();
+  const disp = dispozitive || [];
+  const cand = (iso) => {
+    if (!iso) return "—";
+    const d = new Date(iso), m = Math.round((Date.now() - d.getTime()) / 60000);
+    if (m < 2) return "acum";
+    if (m < 60) return `acum ${m} min`;
+    if (m < 1440) return `acum ${Math.round(m / 60)} h`;
+    return d.toLocaleDateString("ro-RO", { day:"2-digit", month:"2-digit" }) + " " +
+           d.toLocaleTimeString("ro-RO", { hour:"2-digit", minute:"2-digit" });
+  };
+
   return (
     <div style={{ display:"flex", flexDirection:"column", gap:16 }}>
+      {/* Cand lipseste ceva din raport, prima intrebare e care telefon n-a
+          trimis. Aici se vede, fara sa mai ghicim. */}
+      <div style={S.card}>
+        <div style={S.lbl}>Telefoane care au trimis</div>
+        {!disp.length ? (
+          <div style={{ fontSize:13, color:T.muted, lineHeight:1.6 }}>
+            Încă nu ştiu. Apasă „adu luna" sau aşteaptă o sincronizare.
+          </div>
+        ) : (
+          <>
+            <div style={{ display:"flex", flexDirection:"column", gap:1, marginBottom:10 }}>
+              {disp.map(d => {
+                const nume = d.oameni
+                  .map(id => operatori.find(o => o.id === id)?.nume || id)
+                  .filter(Boolean);
+                return (
+                  <div key={d.id} style={{
+                    display:"flex", alignItems:"baseline", gap:10, padding:"9px 0",
+                    borderBottom:`1px solid ${T.border}`,
+                  }}>
+                    <div style={{ flex:1, minWidth:0 }}>
+                      <div style={{ fontSize:14, fontWeight:600 }}>
+                        {nume.length ? nume.join(", ") : "telefon fără pontaje"}
+                        {d.id === alMeu &&
+                          <span style={{ fontWeight:400, color:T.dim }}> · ăsta</span>}
+                      </div>
+                      <div style={{ fontSize:11, color:T.dim, marginTop:2 }}>
+                        {d.prezente} prezenţe · {d.pontaje} pontaje
+                      </div>
+                    </div>
+                    <div style={{ fontSize:12, color:T.muted, whiteSpace:"nowrap" }}>
+                      {cand(d.scrisLa)}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+            <div style={{ fontSize:11, color:T.dim, lineHeight:1.6 }}>
+              Un telefon apare aici abia după ce a trimis ceva. Dacă al cuiva
+              lipseşte, ori n-a apăsat nimic, ori nu are codul pus — la el în
+              aplicaţie bulina din dreapta sus e portocalie, nu verde.
+            </div>
+          </>
+        )}
+      </div>
+
       <div style={S.card}>
         <div style={S.lbl}>Rapoarte Excel</div>
         <div style={{ fontSize:13, color:T.muted, marginBottom:14, lineHeight:1.6 }}>

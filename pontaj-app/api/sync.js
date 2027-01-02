@@ -89,11 +89,25 @@ export default async function handler(req, res) {
       const { blobs } = await list({ prefix: PREFIX + "d/", limit: 1000 });
       const alese = blobs.filter(b => luni.some(l => b.pathname.endsWith(`/${l}.json`)));
 
+      // Pe langa date, raportam si CINE a trimis. Cu noua telefoane in hala,
+      // intrebarea care se pune mereu cand lipseste ceva e "a trimis telefonul
+      // lui X?". Fara raspunsul asta se ghiceste.
       const prezente = [], pontaje = [];
+      const peDisp = new Map();
       await Promise.all(alese.map(async b => {
         const d = await citesteJSON(b.pathname);
         if (d?.prezente) prezente.push(...d.prezente);
         if (d?.pontaje)  pontaje.push(...d.pontaje);
+
+        const disp = b.pathname.split("/")[3];
+        const v = peDisp.get(disp) || { id: disp, prezente: 0, pontaje: 0, scrisLa: null, oameni: [] };
+        v.prezente += d?.prezente?.length || 0;
+        v.pontaje  += d?.pontaje?.length  || 0;
+        if (d?.scrisLa && (!v.scrisLa || d.scrisLa > v.scrisLa)) v.scrisLa = d.scrisLa;
+        for (const x of [...(d?.prezente || []), ...(d?.pontaje || [])]) {
+          if (x?.operatorId && !v.oameni.includes(x.operatorId)) v.oameni.push(x.operatorId);
+        }
+        peDisp.set(disp, v);
       }));
 
       const { blobs: bl } = await list({ prefix: PREFIX + "l/", limit: 200 });
@@ -105,7 +119,7 @@ export default async function handler(req, res) {
 
       return raspunde(res, 200, {
         luni, prezente, pontaje, lucrari: [...lucrari.values()],
-        dispozitive: new Set(alese.map(b => b.pathname.split("/")[3])).size,
+        dispozitive: [...peDisp.values()].sort((x, y) => String(y.scrisLa || "").localeCompare(String(x.scrisLa || ""))),
       });
     }
 
