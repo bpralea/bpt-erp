@@ -551,13 +551,13 @@ function Terminal({ pontaje, setPontaje, lucrari, operatori, posturi, operatorId
                 de la {fmtOra(prezentaAzi.sosire)} · {fmtDur(minute(prezentaAzi.sosire, acum()))}
               </div>
             </div>
-            <button onClick={laPlecare} style={{ ...S.btn(T.hover, T.rau), width:"auto", padding:"13px 20px" }}>
-              Plecare
+            <button onClick={laPlecare} style={{ ...S.btn(T.hover, T.rau), width:"auto", padding:"13px 18px" }}>
+              La revedere — am plecat
             </button>
           </div>
         ) : (
           <button onClick={laSosire} style={{ ...S.btn(T.ok, "#08120c"), fontSize:17, padding:"17px" }}>
-            Sosire — am ajuns
+            Salut — am ajuns
           </button>
         )
       )}

@@ -17,7 +17,11 @@ export const POSTURI_DEF = [
   { id: "doosan",     nume: "Doosan",           operatie: "frezare",   tarifKey: "frezare3",   schimburi: 2 },
   { id: "hyundai",    nume: "Hyundai Wia F400", operatie: "frezare",   tarifKey: "frezare3",   schimburi: 2 },
   { id: "pinacho",    nume: "Strung Pinacho",   operatie: "strunjire", tarifKey: "strungConv", schimburi: 1 },
-  { id: "fierastrau", nume: "Fierăstrău",       operatie: "debitare",  tarifKey: "debitare",   schimburi: 1 },
+  // id-ul rămâne "fierastrau" deşi pe ecran scrie „Debitare": pontajele deja
+  // înregistrate se leagă de id, iar schimbarea lui ar rupe istoricul.
+  { id: "fierastrau", nume: "Debitare",         operatie: "debitare",  tarifKey: "debitare",   schimburi: 1 },
+  { id: "laser",      nume: "Debitare laser",   operatie: "debitare laser", tarifKey: "debitare", schimburi: 1 },
+  { id: "sudura",     nume: "Sudură",           operatie: "sudură",    tarifKey: "control",    schimburi: 1 },
   { id: "morteza",    nume: "Morteză",          operatie: "mortezare", tarifKey: "frezare3",   schimburi: 1 },
   // Vopsirea, brunarea și ambalarea le face aceeași persoană, una după alta, pe
   // același lot — ca posturi separate ar fi însemnat trei scanări pentru o
@@ -37,7 +41,7 @@ export const OPERATORI_DEF = [
   { id: "nicu",    nume: "Nicu Lazar",     posturi: ["pinacho"],    schimb: 1, oreNorma: 8 },
   { id: "stefan",  nume: "Ștefan Fedeleș", posturi: ["doosan"],     schimb: 1, oreNorma: 8 },
   { id: "iulian",  nume: "Iulian Mihăilă", posturi: ["doosan"],     schimb: 2, oreNorma: 8 },
-  { id: "tudor",   nume: "Tudor Posa",     posturi: ["fierastrau","morteza","finisare"], schimb: 1, oreNorma: 8 },
+  { id: "tudor",   nume: "Tudor Posa",     posturi: ["fierastrau","morteza","finisare","laser","sudura"], schimb: 1, oreNorma: 8 },
 ];
 
 // Orele NU se folosesc ca să taie pontaje — doar ca să separe orele de normă de
@@ -69,7 +73,9 @@ export function schimbulLui(ms, schimburi = SCHIMBURI_DEF) {
 export const FAZE = [
   { id: "pregatire", nume: "Pregătire", desc: "prindere, reglaj, prima piesă bună" },
   { id: "productie", nume: "Producție", desc: "piese în serie" },
-  { id: "intrerupere", nume: "Întrerupere", desc: "pană sculă, lipsă material, altceva" },
+  // id-ul rămâne "intrerupere": e scris în pontajele deja înregistrate şi în
+  // regula care le scoate din calculul timpilor.
+  { id: "intrerupere", nume: "Pauză prelucrare", desc: "pană sculă, lipsă material, altceva" },
 ];
 
 // Un cod de fișă identifică exact o operație pe un reper dintr-o ofertă.
