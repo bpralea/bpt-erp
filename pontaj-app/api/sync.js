@@ -131,8 +131,38 @@ export default async function handler(req, res) {
       for (const p of corp.prezente || []) pune(String(p.zi || "").slice(0, 7), "prezente", p);
       for (const p of corp.pontaje || [])  pune(new Date(p.start).toISOString().slice(0, 7), "pontaje", p);
 
-      await Promise.all([...peLuna.entries()].map(([luna, d]) =>
-        scrieJSON(`${PREFIX}d/${disp}/${luna}.json`, { dispozitiv: disp, luna, scrisLa: new Date().toISOString(), ...d })));
+      // ÎMBINĂM cu ce era deja în fişierul lunii, nu rescriem peste.
+      //
+      // Altfel: un telefon căruia i se şterg datele din browser — sau care e
+      // dat pe mâna altcuiva — trimite la prima deschidere liste goale, şi
+      // şterge de pe server toată luna lui de pontaje. Nimeni n-ar observa
+      // până la salarii, şi n-ar mai fi nimic de recuperat.
+      //
+      // La acelaşi id câştigă înregistrarea închisă, ca la îmbinarea de pe
+      // telefon: o citire veche nu trebuie să redeschidă o fişă încheiată.
+      const imbinaDupaId = (vechi = [], nou = []) => {
+        const m = new Map();
+        for (const x of [...vechi, ...nou]) {
+          if (!x || !x.id) continue;
+          const v = m.get(x.id);
+          if (!v) { m.set(x.id, x); continue; }
+          const xi = x.stop != null || x.plecare != null;
+          const vi = v.stop != null || v.plecare != null;
+          if (xi && !vi) m.set(x.id, x);
+          else if (xi === vi && (x.stop || x.plecare || 0) >= (v.stop || v.plecare || 0)) m.set(x.id, x);
+        }
+        return [...m.values()];
+      };
+
+      await Promise.all([...peLuna.entries()].map(async ([luna, d]) => {
+        const cale = `${PREFIX}d/${disp}/${luna}.json`;
+        const vechi = await citesteJSON(cale);
+        await scrieJSON(cale, {
+          dispozitiv: disp, luna, scrisLa: new Date().toISOString(),
+          prezente: imbinaDupaId(vechi?.prezente, d.prezente),
+          pontaje:  imbinaDupaId(vechi?.pontaje,  d.pontaje),
+        });
+      }));
 
       if (Array.isArray(corp.lucrari)) {
         await scrieJSON(`${PREFIX}l/${disp}.json`, { dispozitiv: disp, lucrari: corp.lucrari });
