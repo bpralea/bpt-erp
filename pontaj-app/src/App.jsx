@@ -246,6 +246,12 @@ function Scanner({ onCod, onClose }) {
 // dispozitivul ține minte, deci merge și după instalarea pe ecranul principal
 // (aplicația instalată pornește de la "/", fără hash). Fără parolă: aici nu
 // ne apărăm de rău intenționat, ci de apăsat din greșeală.
+// Times New Roman, cerut de Bogdan. Nu e instalat pe Android, deci lista merge
+// mai departe prin clonele lui cu aceleaşi măsuri (Tinos, Liberation Serif) şi
+// se opreşte la serif-ul de sistem — aceeaşi aşezare în pagină peste tot, fără
+// să atârne de un font descărcat, care offline n-ar veni.
+const FONT = "'Times New Roman', Times, Tinos, 'Liberation Serif', 'Nimbus Roman', serif";
+
 const CHEIE_MOD = "bptp_mod";
 const citesteMod = () => {
   try {
@@ -374,7 +380,7 @@ export default function App() {
   }, []);
 
   return (
-    <div style={{ fontFamily:"system-ui,-apple-system,'Segoe UI',sans-serif", background:T.bg,
+    <div style={{ fontFamily:FONT, background:T.bg,
                   minHeight:"100vh", color:T.text,
                   paddingBottom:"calc(30px + env(safe-area-inset-bottom))" }}>
       <div style={{ borderBottom:`1px solid ${T.border}`,
@@ -906,7 +912,7 @@ function Lucrari({ lucrari, setLucrari, arata }) {
   const tipareste = (fise, titlu) => {
     if (!fise.length) return arata("Nicio fișă de tipărit", true);
     const html = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>Fișe de lucru${titlu ? " — " + esc(titlu) : ""}</title><style>
- @page{size:A4;margin:10mm} body{font-family:system-ui,sans-serif;margin:0}
+ @page{size:A4;margin:10mm} body{font-family:"Times New Roman",Times,Tinos,serif;margin:0}
  h1{font-size:12pt;margin:0 0 4mm;font-weight:700}
  h1 span{font-weight:400;color:#555}
  .g{display:grid;grid-template-columns:1fr 1fr;gap:6mm}
