@@ -179,52 +179,75 @@ function Scanner({ onCod, onClose }) {
         return;
       }
 
-      if ("BarcodeDetector" in window) {
-        let det;
-        try { det = new window.BarcodeDetector({ formats: ["qr_code"] }); }
-        catch { det = null; }
-        if (det) {
-          const tick = async () => {
-            if (oprit || !vid.current) return;
-            try { const r = await det.detect(vid.current); if (r?.length) return cb.current(r[0].rawValue); } catch {}
-            requestAnimationFrame(tick);
-          };
-          requestAnimationFrame(tick);
+      // Calea de rezervă, care merge peste tot. E scoasă separat fiindcă se
+      // ajunge la ea pe două drumuri: browserul n-are cititor nativ (iPhone),
+      // sau are unul care nu funcţionează (vezi mai jos).
+      const cuJsQR = async () => {
+        let jsQR;
+        setIncarca(true);
+        try { jsQR = (await import("jsqr")).default; }
+        catch {
+          setErr("Nu pot încărca cititorul de coduri. Tastează numărul reperului de pe desen.");
           return;
-        }
-      }
+        } finally { setIncarca(false); }
+        if (oprit) return;
 
-      // Safari / iPhone: aducem decodorul şi citim cadrele printr-un canvas.
-      let jsQR;
-      setIncarca(true);
-      try { jsQR = (await import("jsqr")).default; }
-      catch {
-        setErr("Nu pot încărca cititorul de coduri. Tastează codul scris pe fișă.");
-        return;
-      } finally { setIncarca(false); }
+        const cv = document.createElement("canvas");
+        const cx = cv.getContext("2d", { willReadFrequently: true });
+        const tick = () => {
+          if (oprit || !vid.current) return;
+          const v = vid.current;
+          if (v.readyState >= 2 && v.videoWidth) {
+            const k = Math.min(1, LAT_DECODARE / v.videoWidth);
+            cv.width = Math.round(v.videoWidth * k);
+            cv.height = Math.round(v.videoHeight * k);
+            cx.drawImage(v, 0, 0, cv.width, cv.height);
+            try {
+              const px = cx.getImageData(0, 0, cv.width, cv.height);
+              // inversionAttempts: codul e negru pe alb pe desenul tipărit, dar
+              // "attemptBoth" prinde şi o copie proastă, sau codul citit de pe ecran.
+              const r = jsQR(px.data, px.width, px.height, { inversionAttempts: "attemptBoth" });
+              if (r?.data) return cb.current(r.data);
+            } catch {}
+          }
+          setTimeout(tick, PAS_DECODARE_MS);
+        };
+        tick();
+      };
+
+      // Cititorul nativ, unde chiar funcţionează. Pe Android el vine din Google
+      // Play Services şi se descarcă la prima folosire — până atunci `detect`
+      // aruncă, iar mai devreme înghiţeam eroarea şi lăsam camera să se uite la
+      // cod la nesfârşit, fără să se întâmple nimic. Acum: întrebăm întâi ce
+      // formate ştie, şi dacă tot eşuează de câteva ori la rând, trecem pe jsQR.
+      let det = null;
+      if ("BarcodeDetector" in window) {
+        try {
+          const formate = await window.BarcodeDetector.getSupportedFormats?.();
+          if (!formate || formate.includes("qr_code")) {
+            det = new window.BarcodeDetector({ formats: ["qr_code"] });
+          }
+        } catch { det = null; }
+      }
       if (oprit) return;
 
-      const cv = document.createElement("canvas");
-      const cx = cv.getContext("2d", { willReadFrequently: true });
-      const tick = () => {
-        if (oprit || !vid.current) return;
-        const v = vid.current;
-        if (v.readyState >= 2 && v.videoWidth) {
-          const k = Math.min(1, LAT_DECODARE / v.videoWidth);
-          cv.width = Math.round(v.videoWidth * k);
-          cv.height = Math.round(v.videoHeight * k);
-          cx.drawImage(v, 0, 0, cv.width, cv.height);
+      if (det) {
+        let greseli = 0;
+        const tick = async () => {
+          if (oprit || !vid.current) return;
           try {
-            const px = cx.getImageData(0, 0, cv.width, cv.height);
-            // inversionAttempts: codul e negru pe alb pe fişa tipărită, dar "attemptBoth"
-            // prinde şi fişa fotocopiată prost sau citită de pe un ecran.
-            const r = jsQR(px.data, px.width, px.height, { inversionAttempts: "attemptBoth" });
-            if (r?.data) return cb.current(r.data);
-          } catch {}
-        }
-        setTimeout(tick, PAS_DECODARE_MS);
-      };
-      tick();
+            const r = await det.detect(vid.current);
+            greseli = 0;
+            if (r?.length) return cb.current(r[0].rawValue);
+          } catch {
+            if (++greseli >= 3) return cuJsQR();   // nu mai insistăm degeaba
+          }
+          requestAnimationFrame(tick);
+        };
+        requestAnimationFrame(tick);
+      } else {
+        cuJsQR();
+      }
     })();
     return () => { oprit = true; stream?.getTracks().forEach(t => t.stop()); };
   }, []);
@@ -505,8 +528,42 @@ function Terminal({ pontaje, setPontaje, lucrari, operatori, posturi, operatorId
     arata(`Plecare ${numeOp(operatorId)}, ora ${fmtOra(acum())}`);
   };
 
-  const porneste = (c) => {
+  /**
+   * Ce a tastat omul -> codul fişei.
+   *
+   * Scanarea dă codul întreg, dar cine tastează scrie ce vede mare pe desen:
+   * „148361-A". Cerea codul întreg şi răspundea „cod nerecunoscut" — corect
+   * tehnic, inutil în hală. Acceptăm deci şi numărul reperului, cu sau fără
+   * revizie, şi spunem limpede când nu-l găsim.
+   */
+  const codDinCeAScris = (text) => {
+    const t = String(text || "").trim();
+    if (!t) return { eroare: "Scrie numărul reperului de pe desen" };
+    if (parseCod(t)) return { cod: t };
+
+    const n = (x) => String(x || "").toLowerCase().replace(/[\s_]/g, "");
+    const cauta = n(t);
+    const potrivite = (test) => {
+      const m = new Map();
+      for (const l of lucrari) if (test(n(l.reper), n(l.numePiesa))) m.set(l.cod, l);
+      return [...m.values()];
+    };
+    let g = potrivite((r, np) => r === cauta || np === cauta);
+    // „148361" trebuie să găsească „148361-A": numărul de desen fără revizie.
+    if (!g.length) g = potrivite((r) => r.startsWith(cauta) && cauta.length >= 4);
+    if (g.length === 1) return { cod: g[0].cod };
+    if (g.length > 1) {
+      return { eroare: `„${t}" se potriveşte cu ${g.length} repere: ` +
+        g.map(x => x.reper).join(", ") + ". Scrie-l întreg." };
+    }
+    return { eroare: `Nu găsesc reperul „${t}". E încărcată comanda în Lucrări?` };
+  };
+
+  const porneste = (cScris) => {
     if (!operatorId || !postId) return arata("Alege întâi numele și utilajul", true);
+    const gasit = codDinCeAScris(cScris);
+    if (gasit.eroare) return arata(gasit.eroare, true);
+    const c = gasit.cod;
     const p = parseCod(c);
     if (!p) return arata("Cod nerecunoscut: " + String(c).slice(0, 40), true);
     const l = lucrareaLui(String(c).trim());
@@ -712,10 +769,10 @@ function Terminal({ pontaje, setPontaje, lucrari, operatori, posturi, operatorId
           <button onClick={() => setScan(true)} style={{ ...S.btn(T.accent), marginBottom:14, fontSize:19, padding:"22px" }}>
             📷 Scanează fișa
           </button>
-          <div style={S.lbl}>sau tastează codul de pe fișă</div>
+          <div style={S.lbl}>sau scrie numărul reperului</div>
           <div style={{ display:"flex", gap:9 }}>
             <input style={{ ...S.inp, flex:1 }} value={cod} onChange={e => setCod(e.target.value)}
-              placeholder="BPT|…" onKeyDown={e => e.key === "Enter" && porneste(cod)} />
+              placeholder="ex. 148361-A" onKeyDown={e => e.key === "Enter" && porneste(cod)} />
             <button onClick={() => porneste(cod)} style={{ ...S.mic(T.hover, T.text), padding:"0 20px" }}>OK</button>
           </div>
         </div>
