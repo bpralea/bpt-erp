@@ -157,6 +157,15 @@ function Scanner({ onCod, onClose }) {
   const vid = useRef(null);
   const [err, setErr] = useState(null);
   const [incarca, setIncarca] = useState(false);
+
+  // Callback-ul trece printr-un ref, iar efectul de mai jos nu depinde de el.
+  // ALTFEL: părintele se redesenează la fiecare secundă (ceasul din banda de
+  // stare), funcţia primită e alta de fiecare dată, efectul se reia, camera se
+  // opreşte şi reporneşte — şi iOS răspunde cu „The operation was aborted".
+  // Camera nu apucă să pornească niciodată.
+  const cb = useRef(onCod);
+  cb.current = onCod;
+
   useEffect(() => {
     let oprit = false, stream = null;
     (async () => {
@@ -177,7 +186,7 @@ function Scanner({ onCod, onClose }) {
         if (det) {
           const tick = async () => {
             if (oprit || !vid.current) return;
-            try { const r = await det.detect(vid.current); if (r?.length) return onCod(r[0].rawValue); } catch {}
+            try { const r = await det.detect(vid.current); if (r?.length) return cb.current(r[0].rawValue); } catch {}
             requestAnimationFrame(tick);
           };
           requestAnimationFrame(tick);
@@ -210,7 +219,7 @@ function Scanner({ onCod, onClose }) {
             // inversionAttempts: codul e negru pe alb pe fişa tipărită, dar "attemptBoth"
             // prinde şi fişa fotocopiată prost sau citită de pe un ecran.
             const r = jsQR(px.data, px.width, px.height, { inversionAttempts: "attemptBoth" });
-            if (r?.data) return onCod(r.data);
+            if (r?.data) return cb.current(r.data);
           } catch {}
         }
         setTimeout(tick, PAS_DECODARE_MS);
@@ -218,7 +227,7 @@ function Scanner({ onCod, onClose }) {
       tick();
     })();
     return () => { oprit = true; stream?.getTracks().forEach(t => t.stop()); };
-  }, [onCod]);
+  }, []);
   return (
     <div style={{ position:"fixed", inset:0, background:"rgba(0,0,0,.9)", zIndex:900, display:"flex",
                   flexDirection:"column", alignItems:"center", justifyContent:"center", gap:18, padding:20 }}>
@@ -515,10 +524,11 @@ function Terminal({ pontaje, setPontaje, lucrari, operatori, posturi, operatorId
   // Ceasul din banda de stare trebuie sa mearga, altfel "MERGE" arata mort.
   const [, bate] = useState(0);
   useEffect(() => {
+    if (scan) return;                       // camera deschisă: nu redesena degeaba
     if (!activ && !prezentaAzi) return;
     const t = setInterval(() => bate(n => n + 1), 1000);
     return () => clearInterval(t);
-  }, [activ, prezentaAzi]);
+  }, [activ, prezentaAzi, scan]);
 
   /**
    * Pauza inchide fisa curenta si deschide una de pauza pe acelasi reper.
