@@ -521,12 +521,16 @@ function Terminal({ pontaje, setPontaje, lucrari, operatori, posturi, operatorId
       : `Pornit: ${l?.numePiesa || p.reperId} · ${op}`);
   };
 
-  // Ceasul din banda de stare trebuie sa mearga, altfel "MERGE" arata mort.
+  // Ceasul din banda de stare trebuie să meargă, altfel „MERGE" arată mort.
+  // La 15 secunde, nu la una: banda afişează minute, deci o bătaie pe secundă
+  // însemna cincizeci şi nouă de redesenări degeaba pe minut, pe un telefon
+  // ţinut toată ziua în hală. Cifra se schimbă oricum la cel mult 15 secunde
+  // după minutul real, ceea ce nimeni nu observă.
   const [, bate] = useState(0);
   useEffect(() => {
-    if (scan) return;                       // camera deschisă: nu redesena degeaba
+    if (scan) return;                       // camera deschisă: nu redesena deloc
     if (!activ && !prezentaAzi) return;
-    const t = setInterval(() => bate(n => n + 1), 1000);
+    const t = setInterval(() => bate(n => n + 1), 15000);
     return () => clearInterval(t);
   }, [activ, prezentaAzi, scan]);
 
