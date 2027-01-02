@@ -24,6 +24,15 @@ export const serialData = (d) => {
   const z = new Date(d.getFullYear(), d.getMonth(), d.getDate());
   return Math.round((z - new Date(1899, 11, 30)) / 86400000);
 };
+/**
+ * Momentul întreg — zi şi oră, cu secunde — ca o singură valoare Excel.
+ * O oră fără dată nu se poate sorta peste miezul nopţii şi nu se poate scădea
+ * din alta de a doua zi; schimbul doi se termină la 22, dar o fişă lăsată
+ * deschisă trece uşor peste. Ca valoare, nu ca text, Excel o sortează şi o
+ * scade singur.
+ */
+export const serialMoment = (d) => serialData(d) + serialOra(d);
+
 /** Ora din zi -> fracţiune de zi. */
 export const serialOra = (d) => (d.getHours() * 3600 + d.getMinutes() * 60 + d.getSeconds()) / 86400;
 /** Minute -> fracţiune de zi, pentru formatul de durată [h]:mm. */
@@ -36,14 +45,15 @@ const litColoana = (i) => {
 };
 
 // Stilurile, în ordinea în care intră în styles.xml. „tip" din coloane arată aici.
-const STILURI = { text:0, antet:1, data:2, ora:3, durata:4, numar:5, zecimal:6 };
+const STILURI = { text:0, antet:1, data:2, ora:3, durata:4, numar:5, zecimal:6, moment:7 };
 
 const STYLES_XML = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
-<numFmts count="3">
+<numFmts count="4">
 <numFmt numFmtId="164" formatCode="dd.mm.yyyy"/>
 <numFmt numFmtId="165" formatCode="hh:mm"/>
 <numFmt numFmtId="166" formatCode="[h]:mm"/>
+<numFmt numFmtId="167" formatCode="dd.mm.yyyy hh:mm:ss"/>
 </numFmts>
 <fonts count="2">
 <font><sz val="11"/><name val="Calibri"/></font>
@@ -56,7 +66,7 @@ const STYLES_XML = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 </fills>
 <borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>
 <cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>
-<cellXfs count="7">
+<cellXfs count="8">
 <xf numFmtId="0"   fontId="0" fillId="0" borderId="0" xfId="0"/>
 <xf numFmtId="0"   fontId="1" fillId="2" borderId="0" xfId="0" applyFont="1" applyFill="1"/>
 <xf numFmtId="164" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>
@@ -64,6 +74,7 @@ const STYLES_XML = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <xf numFmtId="166" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>
 <xf numFmtId="0"   fontId="0" fillId="0" borderId="0" xfId="0"/>
 <xf numFmtId="2"   fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>
+<xf numFmtId="167" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>
 </cellXfs>
 <cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>
 </styleSheet>`;

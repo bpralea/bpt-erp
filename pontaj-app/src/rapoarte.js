@@ -10,9 +10,9 @@
  * descoperă abia la sfârşit de lună, când e deja nevoie de el.
  */
 import {
-  minute, parseCod, suspecte, timpiReali, prezenteSuspecte, ziLocala,
+  minute, parseCod, suspecte, timpiReali, prezenteSuspecte, ziLocala, numeFaza,
 } from "./pontaj.js";
-import { serialData, serialOra, serialDurata } from "./xlsx.js";
+import { serialData, serialOra, serialDurata, serialMoment } from "./xlsx.js";
 
 const D = (min) => serialDurata(min);
 const numeDin = (lista, id) => lista.find(x => x.id === id)?.nume || id || "";
@@ -49,8 +49,8 @@ export function raportPontaj(prezente, pontaje, operatori, luna) {
     return [
       serialData(new Date(p.zi + "T12:00:00")),
       numeDin(operatori, p.operatorId),
-      serialOra(new Date(p.sosire)),
-      p.plecare ? serialOra(new Date(p.plecare)) : null,
+      serialMoment(new Date(p.sosire)),
+      p.plecare ? serialMoment(new Date(p.plecare)) : null,
       inHala == null ? null : D(inHala),
       fise > 0 ? D(fise) : null,
       inHala == null ? null : D(Math.max(0, inHala - fise)),
@@ -84,8 +84,8 @@ export function raportPontaj(prezente, pontaje, operatori, luna) {
       coloane: [
         { titlu:"Data", latime:11, tip:"data" },
         { titlu:"Operator", latime:20, tip:"text" },
-        { titlu:"Sosire", latime:8, tip:"ora" },
-        { titlu:"Plecare", latime:8, tip:"ora" },
+        { titlu:"Sosire", latime:19, tip:"moment" },
+        { titlu:"Plecare", latime:19, tip:"moment" },
         { titlu:"În hală", latime:10, tip:"durata" },
         { titlu:"Pe lucrări", latime:11, tip:"durata" },
         { titlu:"Nealocat", latime:10, tip:"durata" },
@@ -178,8 +178,8 @@ export function raportTimpi(pontaje, lucrari, operatori, posturi, luna = null) {
     const c = parseCod(p.cod) || {};
     return [
       serialData(new Date(p.start)), numeDin(operatori, p.operatorId), numeDin(posturi, p.postId),
-      p.numeReper || c.reperId || "", p.operatie || "", p.faza || "",
-      serialOra(new Date(p.start)), p.stop ? serialOra(new Date(p.stop)) : null,
+      p.numeReper || c.reperId || "", p.operatie || "", numeFaza(p.faza),
+      serialMoment(new Date(p.start)), p.stop ? serialMoment(new Date(p.stop)) : null,
       p.stop ? D(minute(p.start, p.stop)) : null,
       p.qtyBun ?? null, p.qtyRebut || null,
       rau.has(p.id) ? "DE VERIFICAT — nu intră la timpi" : (p.note || ""),
@@ -222,8 +222,8 @@ export function raportTimpi(pontaje, lucrari, operatori, posturi, luna = null) {
         { titlu:"Reper", latime:22, tip:"text" },
         { titlu:"Operație", latime:18, tip:"text" },
         { titlu:"Fază", latime:12, tip:"text" },
-        { titlu:"Început", latime:9, tip:"ora" },
-        { titlu:"Sfârșit", latime:9, tip:"ora" },
+        { titlu:"Început", latime:19, tip:"moment" },
+        { titlu:"Sfârșit", latime:19, tip:"moment" },
         { titlu:"Durată", latime:10, tip:"durata" },
         { titlu:"Buc. bune", latime:10, tip:"numar" },
         { titlu:"Rebut", latime:8, tip:"numar" },
